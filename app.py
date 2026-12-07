@@ -306,7 +306,7 @@ def direct_catalog_url(retailer):
 def is_pokemon_tcg_title(title):
  title=(title or "").lower()
  if not re.search(r'pokemon|pokémon',title): return False
- if re.search(r'figure|plush|costume|apparel|backpack|toy car|lunch box|\\bcoin\\b|sleeves|playmat|binder|deck box|toploader|storage box',title): return False
+ if re.search(r'figure|plush|costume|apparel|backpack|toy car|lunch box|\bcoin\b|sleeves|playmat|binder|deck box|toploader|storage box',title): return False
  return bool(re.search(r'trading card|tcg|booster|elite trainer|etb|collection box|blister|tin|deck|card pack|card game',title))
 def verify_retailer_seller(retailer, page_text):
  raw_text=page_text or ""
