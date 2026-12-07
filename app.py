@@ -10,6 +10,7 @@ from urllib.parse import urlparse, urlunparse, parse_qs, unquote
 import requests
 from bs4 import BeautifulSoup
 from flask import Flask, jsonify, request
+from playwright_scanner import scan_retailer as playwright_scan_retailer
 
 app = Flask(__name__)
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
@@ -35,8 +36,6 @@ RETAILERS = {
     "Barnes & Noble": ["barnesandnoble.com"],
     "Costco": ["costco.com"],
     "Sam's Club": ["samsclub.com"],
-    "Walgreens": ["walgreens.com"],
-    "Dollar General": ["dollargeneral.com"],
     "Hobby Lobby": ["hobbylobby.com"],
     "Books-A-Million": ["booksamillion.com"],
     "Gabe's": ["gabesstores.com"],
@@ -58,6 +57,7 @@ CREATE TABLE IF NOT EXISTS products (
   price TEXT,
   availability TEXT NOT NULL DEFAULT 'unknown',
   source TEXT NOT NULL DEFAULT 'search_result',
+  evidence TEXT NOT NULL DEFAULT '[]',
   first_seen TEXT NOT NULL,
   last_seen TEXT NOT NULL,
   last_checked TEXT NOT NULL
@@ -82,7 +82,33 @@ def db():
         os.makedirs(folder, exist_ok=True)
     conn = sqlite3.connect(DB_PATH, timeout=30)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA busy_timeout = 30000")
     conn.executescript(SCHEMA)
+    columns = {row[1] for row in conn.execute('PRAGMA table_info(products)').fetchall()}
+    if 'evidence' not in columns:
+        conn.execute("ALTER TABLE products ADD COLUMN evidence TEXT NOT NULL DEFAULT '[]'")
+    # Enable WAL once it is safe to do so. If another worker is opening a
+    # connection at the same time, keep serving with the configured busy
+    # timeout rather than failing the request.
+    try:
+        conn.execute("PRAGMA journal_mode = WAL")
+    except sqlite3.OperationalError as exc:
+        log.warning("Could not enable SQLite WAL on this connection: %s", exc)
+    # Old in_stock values came from HTML text/search snippets, not a verified
+    # retailer inventory response. Only run the downgrade when such rows exist.
+    legacy = conn.execute("""
+        SELECT COUNT(*) FROM products
+        WHERE availability='in_stock'
+          AND source NOT LIKE 'retailer_api_verified:%'
+    """).fetchone()[0]
+    if legacy:
+        conn.execute("""
+            UPDATE products
+            SET availability='unknown', source='legacy_unverified'
+            WHERE availability='in_stock'
+              AND source NOT LIKE 'retailer_api_verified:%'
+        """)
+        conn.commit()
     return conn
 
 def clean_url(url):
@@ -150,8 +176,15 @@ def search_web(query):
     return unique
 
 def page_details(url, fallback_title="", fallback_snippet=""):
-    title, price, availability = fallback_title, None, "unknown"
-    source = "search_result"
+    """
+    Discover product metadata only. HTML and search snippets are NOT proof
+    of live inventory: phrases such as "pickup", "ship it", and "add to cart"
+    can appear in templates, recommendations, cached pages, or unavailable
+    fulfillment states. Only a retailer-specific structured inventory adapter
+    may return in_stock.
+    """
+    title, price = fallback_title, None
+    source = "product_page_unverified"
     try:
         response = requests.get(url, headers=HEADERS, timeout=15, allow_redirects=True)
         if response.status_code == 200 and "text/html" in response.headers.get("Content-Type", ""):
@@ -170,42 +203,37 @@ def page_details(url, fallback_title="", fallback_snippet=""):
                 if node and node.get("content"):
                     price = node["content"].strip()
                     break
-            body = soup.get_text(" ", strip=True).lower()
-            if re.search(r"\b(out of stock|sold out|currently unavailable|not available)\b", body):
-                availability = "out_of_stock"
-            elif re.search(r"\b(add to cart|ship it|pickup|in stock|available now)\b", body):
-                availability = "in_stock"
-            source = "product_page"
     except requests.RequestException as exc:
         log.info("Product page unavailable %s: %s", url, exc)
-    # Search snippets are supporting evidence only. Do not infer stock from a
-    # generic product listing or a search result with no explicit stock wording.
-    evidence = (fallback_snippet or "").lower()
-    if availability == "unknown":
-        if re.search(r"\b(out of stock|sold out|currently unavailable)\b", evidence):
-            availability = "out_of_stock"
-        elif re.search(r"\b(in stock|available now)\b", evidence):
-            availability = "in_stock"
-    return title or "Pokémon TCG listing", price, availability, source
+
+    # Deliberately never infer stock from HTML or search-result language.
+    # "unknown" means discovered, but not verified as purchasable.
+    return title or "Pokémon TCG listing", price, "unknown", source
 
 def save_product(retailer, item):
+    # Guard the database boundary too: only a future, explicitly implemented
+    # retailer adapter may write an in-stock result.
+    if item.get("availability") == "in_stock" and not str(item.get("source", "")).startswith("retailer_api_verified:"):
+        item["availability"] = "unknown"
+        item["source"] = "blocked_unverified_stock_claim"
     now = utcnow()
     conn = db()
     try:
         conn.execute(
             """INSERT INTO products
-            (retailer,title,url,price,availability,source,first_seen,last_seen,last_checked)
-            VALUES (?,?,?,?,?,?,?,?,?)
+            (retailer,title,url,price,availability,source,evidence,first_seen,last_seen,last_checked)
+            VALUES (?,?,?,?,?,?,?,?,?,?)
             ON CONFLICT(url) DO UPDATE SET
               retailer=excluded.retailer,
               title=excluded.title,
               price=COALESCE(excluded.price, products.price),
               availability=excluded.availability,
               source=excluded.source,
+              evidence=excluded.evidence,
               last_seen=excluded.last_seen,
               last_checked=excluded.last_checked""",
             (retailer, item["title"], item["url"], item.get("price"),
-             item["availability"], item["source"], now, now, now),
+             item["availability"], item["source"], json.dumps(item.get("evidence", [])), now, now, now),
         )
         conn.commit()
     finally:
@@ -225,35 +253,43 @@ def scan_retailer(retailer):
     conn.close()
     found = 0
     try:
-        domains = RETAILERS[retailer]
-        for term in SEARCH_TERMS:
-            query = f"site:{domains[0]} {term}"
-            for result in search_web(query):
-                url = result["url"]
-                if not belongs_to(url, domains):
-                    continue
-                # Skip obvious category/search pages where possible, but keep
-                # retailer product URLs even when the page cannot be parsed.
-                title, price, availability, source = page_details(
-                    url, result["title"], result["snippet"]
-                )
-                if not re.search(r"pokemon|pokémon|trading card|tcg", title + " " + result["snippet"], re.I):
-                    continue
-                save_product(retailer, {
-                    "title": title, "url": url, "price": price,
-                    "availability": availability, "source": source,
-                })
-                found += 1
+        # Browser-based customer-like flow: retailer homepage, 5-second wait,
+        # on-site Pokémon searches, then product-page evidence inspection.
+        result = playwright_scan_retailer(
+            retailer,
+            searches=SEARCH_TERMS + ["Pokemon Delta Reign", "Pokemon 30th Anniversary"],
+            homepage_wait_ms=5000,
+        )
+        for product in result.get("products", []):
+            title = product.get("title") or "Pokémon TCG listing"
+            url = product.get("url")
+            if not url:
+                continue
+            save_product(retailer, {
+                "title": title[:300],
+                "url": url,
+                "price": None,
+                # Browser signals are deliberately candidates, not verified stock.
+                "availability": "unknown",
+                "source": "playwright_unverified",
+                "evidence": product.get("evidence", []) + ["scan_status:" + product.get("status", "unknown")],
+            })
+            found += 1
+        status = result.get("status", "completed")
+        message = result.get("message") or "Homepage warm-up and on-site search completed; page signals remain unverified."
         conn = db()
         conn.execute(
             "UPDATE scan_runs SET finished_at=?,status=?,found=?,message=? WHERE id=?",
-            (utcnow(), "completed", found, "Scan finished; unknown means stock could not be verified.", run_id),
+            (utcnow(), status, found, message[:500], run_id),
         )
         conn.commit()
         conn.close()
-        return {"retailer": retailer, "status": "completed", "found": found}
+        return {
+            "retailer": retailer, "status": status, "found": found,
+            "homepage_wait_ms": 5000, "message": message,
+        }
     except Exception as exc:
-        log.exception("Scan failed for %s", retailer)
+        log.exception("Playwright scan failed for %s", retailer)
         conn = db()
         conn.execute(
             "UPDATE scan_runs SET finished_at=?,status=?,found=?,message=? WHERE id=?",

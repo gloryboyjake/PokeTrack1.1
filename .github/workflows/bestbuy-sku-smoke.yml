@@ -1,0 +1,26 @@
+name: Best Buy SKU watchlist smoke test
+
+on:
+  push:
+    branches: [fix/verified-inventory]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  bestbuy-sku-smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install Playwright
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          playwright install --with-deps chromium
+      - name: Search all 20 Best Buy SKUs individually
+        run: python tests/live_bestbuy_sku_smoke.py
