@@ -164,6 +164,14 @@ RETAILERS={
  "Books-A-Million":["booksamillion.com"],"Hobby Lobby":["hobbylobby.com"],"Gabe's":["gabesstores.com"],
  "Amazon":["amazon.com"]
 }
+# Standalone marketplaces are product sources, never physical-store branches.
+MARKETPLACES={
+ "eBay":["ebay.com"],
+ "TCGplayer":["tcgplayer.com"],
+ "Whatnot":["whatnot.com"],
+ "Mercari":["mercari.com"]
+}
+PRODUCT_SOURCES={**RETAILERS,**MARKETPLACES}
 SCHEMA="""
 CREATE TABLE IF NOT EXISTS stores(id INTEGER PRIMARY KEY, retailer TEXT NOT NULL, name TEXT NOT NULL, address TEXT,
  city TEXT, state TEXT, postcode TEXT, lat REAL NOT NULL, lon REAL NOT NULL, distance REAL NOT NULL,
@@ -288,7 +296,11 @@ def direct_catalog_url(retailer):
   "Hobby Lobby":"https://www.hobbylobby.com/search/?q=pokemon",
   "Books-A-Million":"https://www.booksamillion.com/search?query=pokemon",
   "Gabe's":"https://www.gabesstores.com/",
-  "Amazon":"https://www.amazon.com/s?k=pokemon+trading+cards"
+  "Amazon":"https://www.amazon.com/s?k=pokemon+trading+cards",
+  "eBay":"https://www.ebay.com/sch/i.html?_nkw=pokemon+trading+cards+elite+trainer+box&LH_BIN=1",
+  "TCGplayer":"https://www.tcgplayer.com/search/pokemon/product?productLineName=pokemon&q=Pokemon%20TCG%20Elite%20Trainer%20Box&view=grid",
+  "Whatnot":"https://www.whatnot.com/search?query=pokemon%20trading%20cards",
+  "Mercari":"https://www.mercari.com/search/?keyword=pokemon%20trading%20cards"
  }
  return urls.get(retailer)
 def is_pokemon_tcg_title(title):
@@ -298,6 +310,11 @@ def is_pokemon_tcg_title(title):
  return bool(re.search(r'trading card|tcg|booster|elite trainer|etb|collection box|blister|tin|deck|card pack|card game',title))
 def verify_retailer_seller(retailer, page_text):
  text=(page_text or "").lower()
+ if retailer in MARKETPLACES:
+  sellers=re.findall(r'"seller"\\s*:\\s*\\{[^{}]*?"name"\\s*:\\s*"([^"]+)"',text,re.I)
+  sellers+=re.findall(r'(?:seller|seller name)\\s*:?\\s*([a-z0-9_.-]{3,40})',text,re.I)
+  seller=re.sub(r"\\s+"," ",sellers[0]).strip(" .,:;") if sellers else "Seller not identified"
+  return False,f"Marketplace: {retailer} · {seller}"
  aliases={"Target":("target",),"Walmart":("walmart",),"Best Buy":("best buy","bestbuy")}
  sellers=re.findall(r'"seller"\s*:\s*\{[^{}]*?"name"\s*:\s*"([^"]+)"',text,re.I)
  sellers+=re.findall(r'sold\s*(?:and|&)\s*shipped\s*by\s+([a-z0-9 .&-]{2,60})',text,re.I)
@@ -427,13 +444,17 @@ def retailer_product_url_is_valid(retailer,url):
  if retailer=="Target": return path.startswith("/p/") and bool(re.search(r"/a-\d+",path))
  if retailer=="Walmart": return bool(re.match(r"^/ip/(?:[^/]+/)?\d+",path))
  if retailer=="Best Buy": return path.startswith("/product/") or bool(re.match(r"^/site/.+\.p",path))
+ if retailer=="eBay": return path.startswith("/itm/")
+ if retailer=="TCGplayer": return path.startswith("/product/")
+ if retailer=="Whatnot": return path.startswith(("/listing/","/item/","/product/"))
+ if retailer=="Mercari": return path.startswith(("/item/","/us/item/"))
  if path.startswith(("/search","/s/","/q/","/c/","/category/","/browse/")): return False
  return True
 
 def search_products(retailer, progress_callback=None):
  global GOOGLE_RATE_LIMITED
  catalog=direct_catalog_url(retailer)
- domain=RETAILERS[retailer][0]
+ domain=PRODUCT_SOURCES[retailer][0]
  found={}
  catalog_pages_read=0
  # Community tracker catalogs are retained; product names enrich ranking.
@@ -663,7 +684,7 @@ def search_products(retailer, progress_callback=None):
     popularity_score=excluded.popularity_score,popularity_reason=excluded.popularity_reason,
     availability=excluded.availability,source=excluded.source,last_seen=excluded.last_seen,
     last_checked=excluded.last_checked,discovery_sources=excluded.discovery_sources,stock_checked_at=excluded.stock_checked_at""",
-    (retailer,title,u,price,stock,"retailer product page",t,t,t,1 if verified else 0,seller,score,reason,"Retailer catalog + curated seeds + TrackaLacker/Rippr/Card Restock Tracker",t))
+    (retailer,title,u,price,stock,"marketplace listing page" if retailer in MARKETPLACES else "retailer product page",t,t,t,1 if verified else 0,seller,score,reason,"Retailer catalog + marketplace search + TrackaLacker/Rippr/Card Restock Tracker",t))
    products.append({"retailer":retailer,"title":title,"url":u,"price":price,"availability":stock,"seller":seller,"popularity_score":score,"popularity_reason":reason})
   except Exception as e:
    log.warning("Retailer product page parse failed for %s (%s): %s",retailer,u,e)
@@ -798,7 +819,7 @@ def run_scan(kind):
    n=discover_stores();total+=n;notes.append(f"{n} physical store locations discovered")
    update_scan_progress(rid,10 if kind=="all" else 95,"Physical store directory refreshed",1,1)
   if kind in ("all","products"):
-   retailer_names=list(RETAILERS)
+   retailer_names=list(PRODUCT_SOURCES)
    # Warm the tracker catalog once before parallel retailer scans so the
    # external community sources are not hit repeatedly by worker threads.
    try: restockr_product_terms()
@@ -904,7 +925,7 @@ def api_stores():
  c=conn();rows=[dict(x) for x in c.execute(query,allowed)];c.close();return jsonify(stores=rows)
 @app.get("/api/retailer-scan-status")
 def api_retailer_scan_status():
- allowed=tuple(RETAILERS);marks=",".join("?" for _ in allowed)
+ allowed=tuple(PRODUCT_SOURCES);marks=",".join("?" for _ in allowed)
  c=conn();rows=[dict(x) for x in c.execute(f"SELECT retailer,status,checked_at,product_count,detail FROM retailer_scan_status WHERE retailer IN ({marks}) ORDER BY retailer",allowed)];c.close();return jsonify(retailers=rows)
 
 @app.get("/api/inventory")
@@ -914,8 +935,8 @@ def api_inventory():
 @app.get("/api/products")
 def api_products():
  # Include retailer-sold and marketplace-sold offers; retailer offers sort first.
- allowed=tuple(RETAILERS);marks=",".join("?" for _ in allowed)
- c=conn();rows=[dict(x) for x in c.execute(f"SELECT * FROM products WHERE retailer IN ({marks}) ORDER BY seller_verified DESC,popularity_score DESC,last_seen DESC LIMIT 2000",allowed)];c.close();return jsonify(products=rows)
+ allowed=tuple(PRODUCT_SOURCES);marks=",".join("?" for _ in allowed)
+ c=conn();rows=[dict(x) for x in c.execute(f"SELECT * FROM products WHERE retailer IN ({marks}) ORDER BY CASE WHEN seller_verified=1 THEN 0 WHEN retailer IN ({",".join("?" for _ in MARKETPLACES)}) THEN 2 ELSE 1 END,popularity_score DESC,last_seen DESC LIMIT 2000",allowed+tuple(MARKETPLACES))];c.close();return jsonify(products=rows)
 @app.get("/api/history")
 def api_history():
  c=conn();rows=[dict(x) for x in c.execute("SELECT * FROM poketrack_scan_runs ORDER BY id DESC LIMIT 100")];c.close();return jsonify(runs=rows)
