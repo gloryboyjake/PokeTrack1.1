@@ -1,6 +1,6 @@
 import os, re, json, math, time, sqlite3, logging, threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from urllib.parse import urlparse, urlunparse, parse_qs, unquote
 import requests
 try:
@@ -159,11 +159,13 @@ def browser_get(url, timeout=25, store=None):
     except Exception: pass
 
 RETAILERS={
- "Target":["target.com"],"Walmart":["walmart.com"],"Best Buy":["bestbuy.com"],
-"Barnes & Noble":["barnesandnoble.com"],"Costco":["costco.com"],
- "Sam's Club":["samsclub.com"],"Walgreens":["walgreens.com"],"Dollar General":["dollargeneral.com"],
- "Hobby Lobby":["hobbylobby.com"],"Books-A-Million":["booksamillion.com"],"Gabe's":["gabesstores.com"]
+ "Walmart":["walmart.com"],"Target":["target.com"],"Best Buy":["bestbuy.com"],
+ "Barnes & Noble":["barnesandnoble.com"],"Costco":["costco.com"],"Sam's Club":["samsclub.com"],
+ "Books-A-Million":["booksamillion.com"],"Hobby Lobby":["hobbylobby.com"],"Gabe's":["gabesstores.com"],
+ "Amazon":["amazon.com"]
 }
+# Product sources are selected retailers only; seller type is classified per offer.
+PRODUCT_SOURCES=RETAILERS
 SCHEMA="""
 CREATE TABLE IF NOT EXISTS stores(id INTEGER PRIMARY KEY, retailer TEXT NOT NULL, name TEXT NOT NULL, address TEXT,
  city TEXT, state TEXT, postcode TEXT, lat REAL NOT NULL, lon REAL NOT NULL, distance REAL NOT NULL,
@@ -243,6 +245,7 @@ def discover_stores():
  # Remove obsolete Overpass-sourced map entries; preserve all product and scan history.
  c.execute("DELETE FROM stores WHERE source='OpenStreetMap'")
  for retailer,name,street,city,state,postcode,source_url in branches:
+  if retailer not in RETAILERS: continue
   try:
    if postcode not in cache:
     zr=requests.get('https://api.zippopotam.us/us/'+postcode,headers=HEADERS,timeout=15)
@@ -278,45 +281,56 @@ def direct_catalog_url(retailer):
  urls={
   "Target":"https://www.target.com/c/trading-card-games-cards-toys/pokemon/-/N-d4gjqZ569t0",
   "Walmart":"https://www.walmart.com/cp/pokemon/3580439",
-  "Walgreens":"https://www.walgreens.com/q/all-pokemon-cards",
   "Best Buy":"https://www.bestbuy.com/site/pokemon/pokemon-trading-cards/pcmcat1741200145801.c",
-  "Barnes & Noble":"https://www.barnesandnoble.com/s/pokemon",
-  "Costco":"https://www.costco.com/CatalogSearch?keyword=pokemon",
+  "Barnes & Noble":"https://www.barnesandnoble.com/shop/pokemon",
+  "Costco":"https://www.costco.com/CatalogSearch?keyword=pokemon+trading+cards",
   "Sam's Club":"https://www.samsclub.com/browse/Pokemon/16860219",
-  "Dollar General":"https://www.dollargeneral.com/c/toys?page=4",
   "Hobby Lobby":"https://www.hobbylobby.com/search/?q=pokemon",
-  "Books-A-Million":"https://www.booksamillion.com/search?query=pokemon",
-  "Gabe's":"https://www.gabesstores.com/",
-  "Amazon":"https://www.amazon.com/s?k=pokemon+trading+cards"
+  "Books-A-Million":"https://www.booksamillion.com/search?query=pokemon+tcg",
  }
  return urls.get(retailer)
 def is_pokemon_tcg_title(title):
  title=(title or "").lower()
  if not re.search(r'pokemon|pokémon',title): return False
- if re.search(r'figure|plush|costume|apparel|backpack|toy car|lunch box',title): return False
+ if re.search(r'figure|plush|costume|apparel|backpack|toy car|lunch box|\bcoin\b|sleeves|playmat|binder|deck box|toploader|storage box|paperback|hardcover|\bbook\b|novel|storybook|reading set',title): return False
  return bool(re.search(r'trading card|tcg|booster|elite trainer|etb|collection box|blister|tin|deck|card pack|card game',title))
 def verify_retailer_seller(retailer, page_text):
- text=(page_text or "").lower()
+ raw_text=page_text or ""
+ text=raw_text.lower()
  aliases={"Target":("target",),"Walmart":("walmart",),"Best Buy":("best buy","bestbuy")}
- sellers=re.findall(r'"seller"\s*:\s*\{[^{}]*?"name"\s*:\s*"([^"]+)"',text,re.I)
- sellers+=re.findall(r'sold\s*(?:and|&)\s*shipped\s*by\s+([a-z0-9 .&-]{2,60})',text,re.I)
- sellers+=re.findall(r'sold by\s+([a-z0-9 .&-]{2,60})',text,re.I)
+ sellers=re.findall(r'"seller"\s*:\s*\{[^{}]*?"name"\s*:\s*"([^"]+)"',raw_text,re.I)
+ sellers+=re.findall(r'sold\s*(?:and|&)\s*shipped\s*by\s+([a-z0-9 .&-]{2,60})',raw_text,re.I)
+ sellers+=re.findall(r'sold by\s+([a-z0-9 .&-]{2,60})',raw_text,re.I)
  sellers=[re.sub(r"\s+"," ",x).strip(" .,:;") for x in sellers]
+ sellers=[x for x in sellers if not re.search(r"\b(?:mon|tue|wed|thu|fri|sat|sun|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\b|\b20\d{2}\b",x,re.I) and not re.fullmatch(r"[\d .,:;-]+",x)]
+ expected=aliases.get(retailer,(retailer.lower(),))
  if sellers:
-  expected=aliases.get(retailer,(retailer.lower(),))
-  if any(any(alias in name.lower() for alias in expected) for name in sellers):
-   return True,retailer
-  return False,None
+  # Treat the first/featured seller as the offer seller; a secondary retailer
+  # offer elsewhere on the page must not verify a third-party featured offer.
+  if any(alias in sellers[0].lower() for alias in expected): return True,retailer
+  return False,"Third-party seller: "+sellers[0]
  if re.search(r"more options from marketplace sellers|marketplace only|third.party seller|sold by a third party",text):
-  return False,None
- return True,"retailer offer (seller not separately named)"
+  return False,"Third-party seller"
+ # Missing seller metadata is not proof that the retailer itself is the seller.
+ return False,"Seller not identified"
 
-def popularity_for(title, page_text):
+def popularity_for(title, page_text, tracker_terms=None):
  t=(title or "").lower(); body=(page_text or "").lower(); score=0; reason=[]
- for pts,term in [(35,"30th celebration"),(32,"ascended heroes"),(30,"chaos rising"),(28,"pitch black"),(27,"perfect order"),(26,"prismatic evolutions"),(25,"phantasmal flames"),(24,"151"),(23,"destined rivals"),(22,"pokemon day 2026"),(20,"first partner illustration"),(19,"delta reign"),(18,"black bolt"),(18,"white flare"),(17,"journey together"),(16,"surging sparks"),(15,"mega evolution")]:
-  if term in t: score=max(score,pts); reason.append(term.title())
- if re.search(r"best.?sell|popular|top seller|customer favorite",body): score+=8; reason.append("retailer popularity")
- return min(score,100),(", ".join(reason) or "standard TCG listing")
+ priorities=[
+  (60,("30th anniversary","30th celebration","delta reign")),
+  (45,("prismatic evolutions","prismatic")),
+  (42,("ascended heroes","ascended hero")),
+  (38,("mega evolution",)),
+  (34,("flowing fists",))
+ ]
+ for pts,terms in priorities:
+  if any(term in t for term in terms):
+   score=max(score,pts); reason.extend(term.title() for term in terms if term in t); break
+ tracker_match=next((term for term in (tracker_terms or []) if term and term.lower() in t),None)
+ if tracker_match:
+  score=max(score,min(32,score+8)); reason.append("Tracked by community catalog")
+ if re.search(r"best.?sell|popular|top seller|customer favorite",body): score+=5; reason.append("retailer popularity")
+ return min(score,100),(", ".join(dict.fromkeys(reason)) or "standard TCG listing")
 def retailer_domain_match(url,domain):
  host=(urlparse(url).hostname or "").lower()
  domain=(domain or "").lower()
@@ -342,7 +356,7 @@ RESTOCKR_TERMS_CACHE=[]
 RESTOCKR_TERMS_CACHE_AT=0
 def restockr_product_terms():
  global RESTOCKR_TERMS_CACHE,RESTOCKR_TERMS_CACHE_AT
- if RESTOCKR_TERMS_CACHE and time.time()-RESTOCKR_TERMS_CACHE_AT<21600:
+ if time.time()-RESTOCKR_TERMS_CACHE_AT<21600:
   return RESTOCKR_TERMS_CACHE
  terms=[]
  # TrackaLacker public Pokemon tracker catalog: product names, not retailer stock truth.
@@ -400,12 +414,17 @@ SEED_PRODUCT_URLS={
  "Target":["https://www.target.com/p/-/A-1010892076","https://www.target.com/p/-/A-1011483406"],
  "Walmart":["https://www.walmart.com/ip/15718673510","https://www.walmart.com/ip/20161351456","https://www.walmart.com/ip/20754418655","https://business.walmart.com/ip/POKEMON-SV10-DESTINED-RIVALS-D7-ELITE-TRAINER-BOX/19965460207"],
  "Best Buy":[
-  "https://www.bestbuy.com/product/pokemon-trading-card-game-30th-celebration-elite-trainer-box/JJG2TL8XCJ",
-  "https://www.bestbuy.com/product/pokemon-trading-card-game-mega-evolution-pitch-black-elite-trainer-box/JJG2TL8J45",
-  "https://www.bestbuy.com/product/pokemon-trading-card-game-mega-evolution-chaos-rising-elite-trainer-box/JJG2TL34RT",
-  "https://www.bestbuy.com/product/pokemon-trading-card-game-mega-evolution-delta-reign-elite-trainer-box/JJG2TL8QGY",
-  "https://www.bestbuy.com/product/pokemon-trading-card-game-mega-evolution-perfect-order-elite-trainer-box/JJG2TL3W86",
-  "https://www.bestbuy.com/product/pokemon-trading-card-game-30th-celebration-ultra-premium-collection-day-or-night-1-ultra-premium-collection-per-order-styles-may-vary/JJG2TL8254"
+  "https://www.bestbuy.com/product/pokemon-trading-card-game-mega-evolution-delta-reign-booster-box-36-packs/JJG2TL8QYX/sku/6689677"
+ ],
+ "Costco":[
+  "https://www.costco.com/p/-/2007497",
+  "https://www.costco.com/p/-/2007493"
+ ],
+ "Sam's Club":[
+  "https://www.samsclub.com/ip/Pokemon-TCG-Classic-Box-Card-Pack/13971360988"
+ ],
+ "Books-A-Million":[
+  "https://www.booksamillion.com/p/Pok%C3%A9mon-Mega-Evolution-Delta-Reign/Pok%C3%A9mon/F196214165809"
  ]
 }
 
@@ -420,8 +439,17 @@ def retailer_product_url_is_valid(retailer,url):
 def search_products(retailer, progress_callback=None):
  global GOOGLE_RATE_LIMITED
  catalog=direct_catalog_url(retailer)
- domain=RETAILERS[retailer][0]
+ domain=PRODUCT_SOURCES[retailer][0]
  found={}
+ catalog_pages_read=0
+ catalog_error=None
+ # Community tracker catalogs are retained; product names enrich ranking.
+ # Retailer pages remain authoritative for seller, price, and availability.
+ try:
+  tracker_terms=restockr_product_terms()
+ except Exception as e:
+  log.warning("Community tracker catalog unavailable for %s: %s",retailer,e)
+  tracker_terms=[]
  def add_candidate(raw_url,title):
   u=clean_url(raw_url)
   title=(title or "").strip()
@@ -432,20 +460,24 @@ def search_products(retailer, progress_callback=None):
   seed_url=clean_url(seed)
   if seed_url and retailer_domain_match(seed_url,domain) and retailer_product_url_is_valid(retailer,seed_url):
    found.setdefault(seed_url,"Pokemon TCG Elite Trainer Box")
+ # Amazon has no approved public catalog route in this scanner; Gabe's has no
+ # public product catalog. Do not route around access controls or infer zero stock.
+ if not catalog and not found:
+  raise RuntimeError(f"{retailer} has no supported public Pokémon TCG catalog endpoint or verified product seeds")
  if catalog:
   try:
-   # Target category listings are paginated. Walk the visible category pages and
-   # collect every retailer-owned product link exposed by the page, not just a
-   # small hand-picked sample. Stop at the retailer's last page or a safe ceiling.
+   # Search the retailer's own Pokémon TCG listing and follow at most ten pages.
+   max_catalog_pages=10
    page_urls=[catalog]
    seen_pages=set()
-   while page_urls and len(seen_pages)<(30 if retailer=="Target" else 1):
+   while page_urls and len(seen_pages)<max_catalog_pages:
     page_url=page_urls.pop(0)
     if page_url in seen_pages: continue
     seen_pages.add(page_url)
-    if progress_callback: progress_callback(0.02+0.18*len(seen_pages)/30,f"{retailer}: reading catalog page {len(seen_pages)} (up to 30)")
-    r=retailer_get(page_url,headers=HEADERS,timeout=18)
+    if progress_callback: progress_callback(0.02+0.18*len(seen_pages)/max_catalog_pages,f"{retailer}: reading catalog page {len(seen_pages)}/{max_catalog_pages}")
+    r=retailer_get(page_url,headers=HEADERS,timeout=12)
     r.raise_for_status()
+    catalog_pages_read+=1
     soup=BeautifulSoup(r.text,"html.parser")
     for a in soup.select("a[href]"):
      title=a.get_text(" ",strip=True)
@@ -454,26 +486,24 @@ def search_products(retailer, progress_callback=None):
       title=(image_node.get("alt") if image_node else None) or a.get("aria-label") or a.get("title") or ""
      if not title and a.parent: title=a.parent.get_text(" ",strip=True)
      add_candidate(requests.compat.urljoin(page_url,a.get("href","")),title)
-    if retailer=="Target":
-     for selector in ('a[rel="next"]','a[aria-label*="Next" i]','a[data-test*="next" i]'):
-      nxt=soup.select_one(selector)
-      if nxt and nxt.get("href"):
-       nu=requests.compat.urljoin(page_url,nxt["href"])
-       if nu not in seen_pages: page_urls.append(nu)
-       break
-     if not page_urls and len(seen_pages)<30:
-      from urllib.parse import urlsplit,urlunsplit,parse_qsl,urlencode
-      parts=urlsplit(page_url); params=dict(parse_qsl(parts.query))
-      current=int(params.get("Nao","0") or 0)
-      params["Nao"]=str(current+24)
-      next_url=urlunsplit((parts.scheme,parts.netloc,parts.path,urlencode(params),parts.fragment))
-      if next_url not in seen_pages: page_urls.append(next_url)
+    for selector in ('a[rel="next"]','a[aria-label*="Next" i]','a[data-test*="next" i]','a[title*="Next" i]'):
+     nxt=soup.select_one(selector)
+     if nxt and nxt.get("href"):
+      nu=requests.compat.urljoin(page_url,nxt["href"])
+      if nu not in seen_pages: page_urls.append(nu)
+      break
+    if retailer=="Target" and not page_urls and len(seen_pages)<max_catalog_pages:
+     from urllib.parse import urlsplit,urlunsplit,parse_qsl,urlencode
+     parts=urlsplit(page_url); params=dict(parse_qsl(parts.query))
+     current=int(params.get("Nao","0") or 0)
+     params["Nao"]=str(current+24)
+     next_url=urlunsplit((parts.scheme,parts.netloc,parts.path,urlencode(params),parts.fragment))
+     if next_url not in seen_pages: page_urls.append(next_url)
    def walk_catalog_json(obj):
     if isinstance(obj,dict):
      name=obj.get("name") or obj.get("title") or obj.get("productName")
      url=obj.get("url") or obj.get("productUrl") or obj.get("productURL") or obj.get("canonicalUrl") or obj.get("href")
-     if isinstance(name,str) and isinstance(url,str):
-      add_candidate(requests.compat.urljoin(catalog,url),name)
+     if isinstance(name,str) and isinstance(url,str): add_candidate(requests.compat.urljoin(catalog,url),name)
      for value in obj.values():
       if isinstance(value,(dict,list)): walk_catalog_json(value)
     elif isinstance(obj,list):
@@ -484,19 +514,23 @@ def search_products(retailer, progress_callback=None):
      data=json.loads(node.string or node.get_text())
      walk_catalog_json(data)
     except Exception: pass
-  except requests.RequestException as e:
-   log.warning("Direct catalog unavailable for %s: %s; using public search fallback",retailer,e)
- # Target's catalog is rendered dynamically and may return an incomplete page to
- # ordinary HTTP clients. Use Jina Reader's text rendering as a fallback to
- # collect actual Target product-page links across its paginated catalog.
+  except Exception as e:
+   catalog_error=e
+   log.warning("Direct retailer catalog unavailable for %s: %s",retailer,e)
+
+ if catalog_pages_read and not found:
+  raise RuntimeError(f"{retailer} catalog loaded but exposed no parseable Pokémon TCG product URLs; zero stock was not inferred")
+
+ # Target can return an incomplete category page to ordinary HTTP clients.
+ # Its rendered-page fallback follows the same ten-page ceiling.
  if retailer=="Target" and len(found)<20:
   from urllib.parse import urlsplit,urlunsplit,parse_qsl,urlencode
-  for page_no in range(32):
+  for page_no in range(catalog_pages_read,10):
    parts=urlsplit(catalog); params=dict(parse_qsl(parts.query))
    params["Nao"]=str(page_no*24)
    target_page=urlunsplit((parts.scheme,parts.netloc,parts.path,urlencode(params),parts.fragment))
-   if progress_callback: progress_callback(0.08+0.10*(page_no+1)/32,f"Target: reading catalog results page {page_no+1}/32")
-   rendered=jina_read_url(target_page,timeout=20)
+   if progress_callback: progress_callback(0.08+0.10*(page_no+1)/10,f"Target: reading catalog results page {page_no+1}/10")
+   rendered=jina_read_url(target_page,timeout=12)
    if not rendered or not rendered.ok:
     log.warning("Target rendered catalog page %s could not be read",page_no+1)
     continue
@@ -505,105 +539,54 @@ def search_products(retailer, progress_callback=None):
    for match in re.finditer(r'\[([^\]\n]{3,250})\]\((https?://[^)\s]+)\)',page_text):
     title=re.sub(r"^\d+†","",match.group(1)).strip()
     url=match.group(2).rstrip(".,")
-    before=len(found)
-    add_candidate(url,title)
+    before=len(found); add_candidate(url,title)
     if len(found)>before: page_added+=1
    log.info("Target rendered catalog page %s: %s product URLs collected (%s total)",page_no+1,page_added,len(found))
-   if page_no>=3 and page_added==0:
-    break
- # Retailer-owned XML sitemaps are a no-search-engine discovery path and
- # can expose product URLs even when the site's search page is JS-rendered.
- sitemap_queue=[]
- if progress_callback: progress_callback(0.22,f"{retailer}: checking retailer sitemap index")
- try:
-  robots=retailer_get("https://www."+domain+"/robots.txt",headers=HEADERS,timeout=8)
-  if robots.ok:
-   for line in robots.text.splitlines():
-    if line.lower().startswith("sitemap:"):
-     sitemap_queue.append(line.split(":",1)[1].strip())
- except requests.RequestException as e:
-  log.warning("Robots.txt unavailable for %s: %s",retailer,e)
- if not sitemap_queue: sitemap_queue=[f"https://www.{domain}/sitemap.xml"]
- sitemap_seen=set()
- sitemap_product_count=0
- while sitemap_queue and len(sitemap_seen)<40 and sitemap_product_count<500:
-  sitemap_url=sitemap_queue.pop(0)
-  if sitemap_url in sitemap_seen: continue
-  sitemap_seen.add(sitemap_url)
-  if progress_callback: progress_callback(0.22+0.12*min(1,len(sitemap_seen)/40),f"{retailer}: checking sitemap {len(sitemap_seen)} of up to 40")
-  try:
-   response=retailer_get(sitemap_url,headers=HEADERS,timeout=8)
-   if not response.ok: continue
-   root=ET.fromstring(response.content)
-   locs=[(node.text or "").strip() for node in root.iter() if node.tag.lower().endswith("loc") and node.text]
-   if root.tag.lower().endswith("sitemapindex"):
-    preferred=[u for u in locs if any(term in u.lower() for term in ("product","catalog","item","pdp"))]
-    sitemap_queue.extend((preferred or locs)[:8])
-    continue
-   for product_url in locs:
-    if "pokemon" not in product_url.lower(): continue
-    if not retailer_domain_match(product_url,domain): continue
-    add_candidate(product_url,"Pokemon Trading Card Product")
-    sitemap_product_count+=1
-    if sitemap_product_count>=500: break
-  except (requests.RequestException,ET.ParseError) as e:
-   log.warning("Retailer sitemap unavailable for %s (%s): %s",retailer,sitemap_url,e)
- if sitemap_product_count:
-  log.info("%s: %s Pokémon URLs found in retailer-owned sitemaps",retailer,sitemap_product_count)
- # Free, keyless Bing RSS discovery. This public search-results feed requires no account or key.
- # Results discover candidate URLs only; retailer pages remain the source of truth.
- search_terms=[
-  "Pokemon TCG trading cards",
-  "Pokemon Elite Trainer Box",
-  "Pokemon booster bundle",
-  "Pokemon 30th Celebration cards",
-  "Pokemon Mega Evolution Pokemon TCG",
-  "Pokemon trading card collection box"
- ]
- for term_index,term in enumerate(search_terms,1):
-  query=f"site:{domain} {term}"
-  try:
-   if progress_callback: progress_callback(0.24+0.08*term_index/len(search_terms),f"{retailer}: searching public product results {term_index}/{len(search_terms)}")
-   rss_url="https://www.bing.com/search?format=rss&count=50&q="+requests.utils.quote(query)
-   sr=requests.get(rss_url,headers={**HEADERS,"Accept":"application/rss+xml, application/xml;q=0.9, */*;q=0.8"},timeout=12)
-   sr.raise_for_status()
-   root=ET.fromstring(sr.content)
-   for item in root.findall(".//item"):
-    result_title=(item.findtext("title") or "").strip()
-    result_link=(item.findtext("link") or "").strip()
-    result_desc=(item.findtext("description") or "").strip()
-    candidates_from_result=[]
-    if result_link: candidates_from_result.append(result_link)
-    # Some RSS entries expose retailer links in description anchors.
-    for raw in re.findall(r"""href=['"]([^'"]+)['"]""",result_desc,re.I):
-     candidates_from_result.append(raw)
-    for raw in candidates_from_result:
-     raw=unquote(raw.replace("&amp;","&"))
-     if "bing.com/ck/a" in raw:
-      try:
-       from urllib.parse import urlparse,parse_qs
-       params=parse_qs(urlparse(raw).query)
-       encoded=params.get("u",[""])[0]
-       if encoded.startswith("a1"):
-        import base64
-        raw=base64.urlsafe_b64decode(encoded[2:]+"===" ).decode("utf-8","ignore")
-      except Exception: pass
-     raw=raw.split("&amp;")[0]
-     add_candidate(raw,result_title)
-   log.info("%s: Bing RSS query %s found %s total candidate URLs",retailer,term_index,len(found))
-  except (requests.RequestException,ET.ParseError) as e:
-   log.warning("%s: free Bing RSS discovery query failed (%s): %s",retailer,term_index,str(e)[:180])
- # Search-engine results supplement retailer catalog pages, sitemaps and curated seeds.
+   if page_no>=3 and page_added==0: break
+
+ if catalog_error and not found:
+  raise RuntimeError(f"{retailer} catalog request failed and no product URLs were discovered: {catalog_error}")
+
+ # Skip sitemap crawling and search-engine RSS. Retailer catalog pages plus
+ # curated product seeds provide bounded product discovery.
+
+ # Prioritize the requested six product groups, then community-tracked products.
  products=[]; c=conn()
- priority=("30th","delta-reign","ascended-heroes","chaos-rising","pitch-black","prismatic","mega-evolution","151","charizard","booster-bundle","elite-trainer")
- candidate_limit=500 if retailer=="Target" else 150
- candidates=sorted(found.items(),key=lambda item:(0 if any(term in (item[0]+" "+item[1]).lower() for term in priority) else 1))[:candidate_limit]
+ priority_groups=[
+  ("30th anniversary","30th celebration","delta reign"),
+  ("prismatic evolutions","prismatic"),
+  ("ascended heroes","ascended hero"),
+  ("mega evolution",),
+  ("flowing fists",)
+ ]
+ def priority_rank(item):
+  hay=(item[0]+" "+item[1]).lower()
+  for rank,terms in enumerate(priority_groups):
+   if any(term in hay for term in terms): return rank
+  if any(term and term.lower() in hay for term in tracker_terms): return len(priority_groups)
+  return len(priority_groups)+1
+ candidate_limit=50
+ candidates=sorted(found.items(),key=lambda item:(priority_rank(item),item[1].lower()))[:candidate_limit]
+ # Reuse recent product-page results for twenty minutes. With the scheduled
+ # fifteen-minute cadence, this avoids fetching identical product pages twice.
+ candidates_to_check=[]
+ for item in candidates:
+  cached=c.execute("SELECT * FROM products WHERE url=?",(item[0],)).fetchone()
+  if cached and cached["last_checked"]:
+   try:
+    checked_at=datetime.fromisoformat(cached["last_checked"])
+    if checked_at.tzinfo is None: checked_at=checked_at.replace(tzinfo=timezone.utc)
+    if (datetime.now(timezone.utc)-checked_at).total_seconds()<1200:
+     products.append(dict(cached))
+     continue
+   except (TypeError,ValueError): pass
+  candidates_to_check.append(item)
  def fetch_candidate(item):
   u,title=item
   try:
-   page=retailer_get(u,headers=HEADERS,timeout=18)
+   page=retailer_get(u,headers=HEADERS,timeout=12)
    if (retailer=="Target" and ((not page.ok) or re.search(r"robot or human|captcha|verify you are human|access denied|unusual traffic",page.text[:30000],re.I))):
-    rendered=jina_read_url(u,timeout=20)
+    rendered=jina_read_url(u,timeout=12)
     if rendered and rendered.ok:
      log.info("Target product page retrieved through rendered-page fallback: %s",u)
      return item,rendered
@@ -615,14 +598,14 @@ def search_products(retailer, progress_callback=None):
    log.debug("Retailer product fetch failed for %s: %s",u,e)
    return item,None
  fetched=[]
- if progress_callback: progress_callback(0.35,f"{retailer}: found {len(candidates)} product pages; checking availability")
- with ThreadPoolExecutor(max_workers=6) as pool:
-  futures={pool.submit(fetch_candidate,item):item for item in candidates}
+ if progress_callback: progress_callback(0.35,f"{retailer}: found {len(candidates)} product pages; checking {len(candidates_to_check)} not recently checked")
+ with ThreadPoolExecutor(max_workers=2) as pool:
+  futures={pool.submit(fetch_candidate,item):item for item in candidates_to_check}
   for completed,future in enumerate(as_completed(futures),1):
    try: fetched.append(future.result())
    except Exception: fetched.append((futures[future],None))
-   if progress_callback: progress_callback(0.35+0.55*completed/max(1,len(candidates)),f"{retailer}: checked {completed} of {len(candidates)} product pages")
- log.info("%s: checking %s retailer product pages from %s discovered candidates",retailer,len(candidates),len(found))
+   if progress_callback: progress_callback(0.35+0.55*completed/max(1,len(candidates_to_check)),f"{retailer}: checked {completed} of {len(candidates_to_check)} product pages")
+ log.info("%s: checking %s retailer product pages from %s discovered candidates; %s reused from cache",retailer,len(candidates_to_check),len(found),len(candidates)-len(candidates_to_check))
  for (candidate_index,((u,title),page)) in enumerate(fetched,1):
   try:
    if page is None:
@@ -687,24 +670,25 @@ def search_products(retailer, progress_callback=None):
     continue
    verified,seller=verify_retailer_seller(retailer,verification_text)
    if not verified:
-    log.info("%s candidate %s rejected: seller not verified as retailer (%s)",retailer,candidate_index,title[:100])
-    continue
+    log.info("%s candidate %s retained as third-party/unverified retailer offer (%s): %s",retailer,candidate_index,title[:100],seller)
    stock=online_stock_status(page_text,embedded+" "+page.text,retailer)
-   log.info("%s verified: %s | online=%s | price=%s",retailer,title[:100],stock,price)
-   score,reason=popularity_for(title,verification_text)
+   log.info("%s listing (%s): %s | online=%s | price=%s",retailer,"first-party" if verified else "third-party/unverified",title[:100],stock,price)
+   score,reason=popularity_for(title,verification_text,tracker_terms)
    t=now()
    c.execute("""INSERT INTO products(retailer,title,url,price,availability,source,first_seen,last_seen,last_checked,seller_verified,seller_name,popularity_score,popularity_reason,discovery_sources,stock_checked_at)
     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(url) DO UPDATE SET title=excluded.title,
-    price=COALESCE(excluded.price,products.price),seller_verified=1,seller_name=excluded.seller_name,
+    price=COALESCE(excluded.price,products.price),seller_verified=excluded.seller_verified,seller_name=excluded.seller_name,
     popularity_score=excluded.popularity_score,popularity_reason=excluded.popularity_reason,
     availability=excluded.availability,source=excluded.source,last_seen=excluded.last_seen,
     last_checked=excluded.last_checked,discovery_sources=excluded.discovery_sources,stock_checked_at=excluded.stock_checked_at""",
-    (retailer,title,u,price,stock,"retailer product page",t,t,t,1,seller,score,reason,"Retailer catalog/sitemap + free Bing RSS search + curated seeds",t))
+    (retailer,title,u,price,stock,"retailer product page",t,t,t,1 if verified else 0,seller,score,reason,"Retailer catalog + TrackaLacker/Rippr/Card Restock Tracker",t))
    products.append({"retailer":retailer,"title":title,"url":u,"price":price,"availability":stock,"seller":seller,"popularity_score":score,"popularity_reason":reason})
   except Exception as e:
    log.warning("Retailer product page parse failed for %s (%s): %s",retailer,u,e)
  c.commit(); c.close()
- log.info("%s: %s retailer-owned Pokémon TCG product pages verified from %s candidates",retailer,len(products),len(found))
+ if found and not products:
+  raise RuntimeError(f"{retailer} exposed {len(found)} candidate URLs, but none yielded a parseable Pokémon TCG product page")
+ log.info("%s: %s Pokémon TCG retailer offers recorded from %s candidates",retailer,len(products),len(found))
  return products
 
 def branch_stock_status(blob):
@@ -739,7 +723,8 @@ def inventory_status_from_product_page(page_text):
  return "unknown",None,"count unavailable"
 def scan_store_inventory(progress_callback=None):
  c=conn()
- stores=[dict(x) for x in c.execute("SELECT * FROM stores ORDER BY retailer,distance")]
+ allowed=tuple(RETAILERS); marks=",".join("?" for _ in allowed)
+ stores=[dict(x) for x in c.execute(f"SELECT * FROM stores WHERE retailer IN ({marks}) ORDER BY retailer,distance",allowed)]
  products=[dict(x) for x in c.execute("SELECT * FROM products WHERE seller_verified=1 ORDER BY popularity_score DESC,last_seen DESC LIMIT 30")]
  checked=0; confirmed=0; unknown=0; errors=0; unsupported=0
  target_stores=[x for x in stores if x["retailer"]=="Target"]
@@ -833,29 +818,57 @@ def run_scan(kind):
    n=discover_stores();total+=n;notes.append(f"{n} physical store locations discovered")
    update_scan_progress(rid,10 if kind=="all" else 95,"Physical store directory refreshed",1,1)
   if kind in ("all","products"):
-   retailer_names=list(RETAILERS)
-   for idx,retailer in enumerate(retailer_names,1):
-    phase_pct=(10+int(idx*60/len(retailer_names))) if kind=="all" else int(idx*95/len(retailer_names))
-    update_scan_progress(rid,phase_pct-1,f"Scanning {retailer} product listings",idx-1,len(retailer_names))
+   retailer_names=list(PRODUCT_SOURCES)
+   # Warm the tracker catalog once before parallel retailer scans so the
+   # external community sources are not hit repeatedly by worker threads.
+   try: restockr_product_terms()
+   except Exception as e: log.warning("Community tracker catalog warm-up failed: %s",e)
+   progress_lock=threading.Lock()
+   progress_fractions={name:0.0 for name in retailer_names}
+   def scan_one_retailer(idx,retailer):
     status_conn=conn()
     status_conn.execute("INSERT INTO retailer_scan_status(retailer,status,checked_at,product_count,detail) VALUES(?,?,?,?,?) ON CONFLICT(retailer) DO UPDATE SET status=excluded.status,checked_at=excluded.checked_at,product_count=excluded.product_count,detail=excluded.detail",(retailer,"running",now(),0,"Scan in progress"))
     status_conn.commit();status_conn.close()
+    def retailer_progress(fraction,detail):
+     bounded=max(0.0,min(0.99,float(fraction)))
+     with progress_lock:
+      progress_fractions[retailer]=max(progress_fractions[retailer],bounded)
+      overall=sum(progress_fractions.values())/max(1,len(retailer_names))
+      current=sum(1 for value in progress_fractions.values() if value>=0.999)
+     pct=10+int(60*overall) if kind=="all" else int(95*overall)
+     update_scan_progress(rid,pct,detail,current,len(retailer_names))
     try:
-     def retailer_progress(fraction,detail):
-      bounded=max(0.0,min(0.99,float(fraction)))
-      pct=10+int(60*(idx-1+bounded)/len(retailer_names)) if kind=="all" else int(95*(idx-1+bounded)/len(retailer_names))
-      update_scan_progress(rid,pct,detail,idx-1,len(retailer_names))
-     n=len(search_products(retailer,progress_callback=retailer_progress));total+=n;notes.append(f"{retailer}: {n} product pages")
-     retailer_status="successful";retailer_detail=f"Scan completed; {n} verified product pages"
+     n=len(search_products(retailer,progress_callback=retailer_progress))
+     status="successful";detail=f"Scan completed; {n} retailer product listings"
+     return retailer,n,None,status,detail
     except Exception as e:
-     retailer_failures.append(retailer)
-     notes.append(f"{retailer}: FAILED — {str(e)[:100]}")
      log.exception("Product listing scan failed for %s",retailer)
-     n=0;retailer_status="unsuccessful";retailer_detail=str(e)[:500]
-    status_conn=conn()
-    status_conn.execute("UPDATE retailer_scan_status SET status=?,checked_at=?,product_count=?,detail=? WHERE retailer=?",(retailer_status,now(),n,retailer_detail,retailer))
-    status_conn.commit();status_conn.close()
-    update_scan_progress(rid,phase_pct,f"{retailer}: scan finished"+(" with errors" if retailer in retailer_failures else ""),idx,len(retailer_names))
+     return retailer,0,str(e),"unsuccessful",str(e)[:500]
+   # Three retailers at a time, with two product-page requests per retailer:
+   # at most six concurrent retailer requests across the entire scan.
+   with ThreadPoolExecutor(max_workers=3) as retailer_pool:
+    futures={retailer_pool.submit(scan_one_retailer,idx,retailer):(idx,retailer) for idx,retailer in enumerate(retailer_names,1)}
+    for future in as_completed(futures):
+     idx,retailer=futures[future]
+     try:
+      result_retailer,n,error,retailer_status,retailer_detail=future.result()
+     except Exception as e:
+      result_retailer,n,error,retailer_status,retailer_detail=retailer,0,str(e),"unsuccessful",str(e)[:500]
+     total+=n
+     if error:
+      retailer_failures.append(retailer)
+      notes.append(f"{retailer}: FAILED — {str(error)[:100]}")
+     else:
+      notes.append(f"{retailer}: {n} product listings")
+     status_conn=conn()
+     status_conn.execute("UPDATE retailer_scan_status SET status=?,checked_at=?,product_count=?,detail=? WHERE retailer=?",(retailer_status,now(),n,retailer_detail,retailer))
+     status_conn.commit();status_conn.close()
+     with progress_lock:
+      progress_fractions[retailer]=1.0
+      overall=sum(progress_fractions.values())/max(1,len(retailer_names))
+      current=sum(1 for value in progress_fractions.values() if value>=0.999)
+     pct=10+int(60*overall) if kind=="all" else int(95*overall)
+     update_scan_progress(rid,pct,f"{retailer}: scan finished"+(" with errors" if error else ""),current,len(retailer_names))
   if kind in ("all","inventory"):
    base=70 if kind=="all" else 0
    span=29 if kind=="all" else 95
@@ -883,18 +896,18 @@ def run_scan(kind):
 HTML="""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>PokeTrack Radar</title><style>
 :root{color-scheme:dark;--bg:#090e19;--panel:#121b2b;--line:#26364d;--muted:#9aabc2;--accent:#62d6c5;--gold:#f5c76b}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:#edf4ff;font:15px system-ui}header{padding:24px max(18px,calc((100% - 1240px)/2));background:#101a2a;border-bottom:1px solid var(--line)}h1{margin:0;font-size:26px}header p,.muted{color:var(--muted)}main{max-width:1240px;margin:auto;padding:20px}.grid{display:grid;grid-template-columns:repeat(5,1fr);gap:12px}.panel,.stat{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px;margin-bottom:14px}.stat b{font-size:25px;display:block}.toolbar{display:flex;gap:10px;flex-wrap:wrap;margin:12px 0}.toolbar input,.toolbar select,button{background:#1b2940;color:#fff;border:1px solid #3b506c;border-radius:9px;padding:11px}button{cursor:pointer;background:#176e68;border:0;font-weight:700}.tabs{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px}.tabs button{background:#24344d}.tabs button.active{background:#176e68}.item{padding:12px 0;border-top:1px solid var(--line);display:flex;justify-content:space-between;gap:12px}.item a{color:var(--accent)}.pill{border:1px solid #465b74;border-radius:20px;padding:3px 8px;font-size:12px;white-space:nowrap}.ok{color:#8ee0a9}.warn{color:var(--gold)}.scan-progress{margin-top:14px;padding:12px;background:#0d1625;border:1px solid var(--line);border-radius:10px}.scan-progress-head{display:flex;justify-content:space-between;gap:12px;align-items:center;margin-bottom:8px}.progress-track{height:12px;background:#26364d;border-radius:20px;overflow:hidden}.progress-fill{height:100%;width:0;background:var(--accent);transition:width .35s ease;border-radius:20px}.progress-meta{display:flex;justify-content:space-between;gap:10px;margin-top:7px;font-size:12px;color:var(--muted)}@media(max-width:760px){.grid{grid-template-columns:repeat(2,1fr)}.item{display:block}.item .pill{display:inline-block;margin-top:6px}}
 </style></head><body><header><h1>⚡ PokeTrack Radar</h1><p>Physical store discovery · Pokémon product listings · Winchester, VA 22601 · 80-mile radius</p></header><main>
-<section class="panel"><h2>Retailer scan status</h2><p class="muted">Latest product-listing scan result for each retailer. Successful means the retailer scan completed without an application error; product count shows verified product pages found.</p><div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;text-align:left"><thead><tr><th style="padding:10px;border-bottom:1px solid var(--line)">Business</th><th style="padding:10px;border-bottom:1px solid var(--line)">Scan status</th><th style="padding:10px;border-bottom:1px solid var(--line)">Verified products</th><th style="padding:10px;border-bottom:1px solid var(--line)">Last checked</th></tr></thead><tbody id="retailerScanRows"><tr><td colspan="4" class="muted" style="padding:10px">No retailer scan results yet.</td></tr></tbody></table></div></section>
+<section class="panel"><h2>Retailer scan status</h2><p class="muted">Latest product-listing scan result for each retailer. Successful means the retailer scan completed without an application error; product count shows retailer product pages found.</p><div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;text-align:left"><thead><tr><th style="padding:10px;border-bottom:1px solid var(--line)">Source</th><th style="padding:10px;border-bottom:1px solid var(--line)">Scan status</th><th style="padding:10px;border-bottom:1px solid var(--line)">Product listings</th><th style="padding:10px;border-bottom:1px solid var(--line)">Last checked</th></tr></thead><tbody id="retailerScanRows"><tr><td colspan="4" class="muted" style="padding:10px">No retailer scan results yet.</td></tr></tbody></table></div></section>
 <div class="grid"><div class="stat"><b id="stores">—</b><span class="muted">Physical stores found</span></div><div class="stat"><b id="products">—</b><span class="muted">Product listings</span></div><div class="stat"><b id="stock">—</b><span class="muted">In-store products confirmed</span></div><div class="stat"><b id="onlineStock">—</b><span class="muted">Online products in stock (retailer-reported)</span></div><div class="stat"><b id="last">—</b><span class="muted">Last completed scan</span></div></div>
 <section class="panel"><h2>Radar controls</h2><p class="muted">Store locations come from a researched retailer branch directory. Online stock is counted separately from physical-store stock. Online counts include only verified retailer-owned product pages that explicitly report online availability. Physical-store counts require branch-specific evidence; blocked or unconfirmed results remain unknown.</p><div class="toolbar"><button onclick="scan('all')">Run full scan</button><button onclick="scan('stores')">Refresh store directory</button><button onclick="scan('products')">Scan product listings</button><button onclick="scan('inventory')">Browser-based store stock scan</button><span id="msg" class="muted">Ready</span></div><div class="scan-progress"><div class="scan-progress-head"><b id="progressPhase">No scan running</b><b id="progressPercent">0%</b></div><div class="progress-track"><div id="progressFill" class="progress-fill"></div></div><div class="progress-meta"><span id="progressCount">Waiting for scan</span><span id="progressState">Idle</span></div></div></section>
 <div class="tabs"><button class="active" onclick="tab('stores',this)">Physical stores</button><button onclick="tab('products',this)">Product listings</button><button onclick="tab('history',this)">Scan history</button></div>
 <section class="panel"><div class="toolbar"><input id="q" placeholder="Filter by store, city, product…" oninput="draw()"><select id="retailer" onchange="draw()"><option value="">All retailers</option></select><select id="availability" onchange="draw()"><option value="">All availability</option><option value="in_stock">Explicitly in stock</option><option value="out_of_stock">Explicitly sold out</option><option value="unknown">Unknown</option></select></div><div id="list" class="muted">Loading…</div></section>
 <p class="muted">Store locations are loaded from the researched branch directory. No map service is used. Product links open retailer websites. Availability can change and must be confirmed with the retailer.</p></main><script>
 let mode='stores',stores=[],products=[],history=[],inventory=[],retailerScanStatuses=[];function tab(m,b){mode=m;document.querySelectorAll('.tabs button').forEach(x=>x.classList.remove('active'));b.classList.add('active');draw()}
-async function load(){try{let [a,b,c,d,e,f]=await Promise.all(['/api/stores','/api/products','/api/history','/api/summary','/api/inventory','/api/retailer-scan-status'].map(x=>fetch(x).then(r=>r.json())));stores=a.stores||[];products=b.products||[];history=c.runs||[];inventory=e.inventory||[];retailerScanStatuses=f.retailers||[];renderRetailerScanStatuses();renderProgress();document.getElementById('stores').textContent=stores.length;document.getElementById('products').textContent=products.length;document.getElementById('stock').textContent=inventory.filter(x=>x.status==='in_stock').length;document.getElementById('onlineStock').textContent=products.filter(x=>x.availability==='in_stock').length;document.getElementById('last').textContent=d.last_scan?new Date(d.last_scan).toLocaleString():'—';let opts=[...new Set([...stores,...products].map(x=>x.retailer))].sort();document.getElementById('retailer').innerHTML='<option value="">All retailers</option>'+opts.map(x=>'<option>'+esc(x)+'</option>').join('');draw()}catch(e){document.getElementById('list').textContent='Could not load dashboard data: '+e}}
+async function load(){try{let [a,b,c,d,e,f]=await Promise.all(['/api/stores','/api/products','/api/history','/api/summary','/api/inventory','/api/retailer-scan-status'].map(x=>fetch(x).then(r=>r.json())));stores=a.stores||[];products=b.products||[];history=c.runs||[];inventory=e.inventory||[];retailerScanStatuses=f.retailers||[];renderRetailerScanStatuses();renderProgress();document.getElementById('stores').textContent=stores.length;document.getElementById('products').textContent=products.length;document.getElementById('stock').textContent=inventory.filter(x=>x.status==='in_stock').length;document.getElementById('onlineStock').textContent=products.filter(x=>Number(x.seller_verified)===1&&x.availability==='in_stock').length;document.getElementById('last').textContent=d.last_scan?new Date(d.last_scan).toLocaleString():'—';let opts=[...new Set([...stores,...products].map(x=>x.retailer))].sort();document.getElementById('retailer').innerHTML='<option value="">All retailers</option>'+opts.map(x=>'<option>'+esc(x)+'</option>').join('');draw()}catch(e){document.getElementById('list').textContent='Could not load dashboard data: '+e}}
 function renderRetailerScanStatuses(){let el=document.getElementById('retailerScanRows');if(!retailerScanStatuses.length){el.innerHTML='<tr><td colspan="4" class="muted" style="padding:10px">No retailer scan results yet. Run a product-listings scan.</td></tr>';return}el.innerHTML=retailerScanStatuses.map(x=>'<tr><td style="padding:10px;border-bottom:1px solid var(--line)"><b>'+esc(x.retailer)+'</b></td><td style="padding:10px;border-bottom:1px solid var(--line)"><span class="pill '+(x.status==='successful'?'ok':x.status==='unsuccessful'?'warn':'')+'">'+(x.status==='successful'?'Successful':x.status==='unsuccessful'?'Unsuccessful':esc(x.status))+'</span></td><td style="padding:10px;border-bottom:1px solid var(--line)">'+Number(x.product_count||0)+'</td><td style="padding:10px;border-bottom:1px solid var(--line)">'+esc(x.checked_at?new Date(x.checked_at).toLocaleString():'—')+'</td></tr>').join('')}
 function renderProgress(){let run=history.find(x=>x.status==='running')||history[0];let active=run&&run.status==='running';let pct=run?Number(run.progress||0):0;document.getElementById('progressFill').style.width=pct+'%';document.getElementById('progressPercent').textContent=pct+'%';document.getElementById('progressPhase').textContent=run?(run.phase|| (active?'Scan running':'Last scan')):'No scan running';document.getElementById('progressCount').textContent=run&&Number(run.total)>0?(Number(run.current||0)+' / '+Number(run.total)+' steps'):(active?'Working…':'Waiting for scan');document.getElementById('progressState').textContent=active?'In progress':run?run.status:'Idle';if(run&&run.status==='completed'){document.getElementById('progressFill').style.width='100%';document.getElementById('progressPercent').textContent='100%'}}
 function esc(s){return String(s||'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
-function draw(){let q=document.getElementById('q').value.toLowerCase(),r=document.getElementById('retailer').value,a=document.getElementById('availability').value;let rows=mode==='stores'?[...stores].sort((a,b)=>Number(b.in_stock_products||0)-Number(a.in_stock_products||0)||Number(b.online_in_stock_products||0)-Number(a.online_in_stock_products||0)||Number(a.distance||0)-Number(b.distance||0)):mode==='products'?products:history;rows=rows.filter(x=>(!r||x.retailer===r)&&(!a||x.availability===a)&&JSON.stringify(x).toLowerCase().includes(q));document.getElementById('list').innerHTML=rows.length?rows.map(x=>mode==='stores'?'<div class="item"><div><b>'+esc(x.name)+'</b><div class="muted">'+esc(x.retailer)+' · '+esc(x.address||x.city||'Address not listed')+'</div><div class="muted">'+Number(x.distance).toFixed(1)+' miles from 22601 · <a href="'+esc(x.source_url)+'" target="_blank">Store page</a></div><div class="grid" style="grid-template-columns:repeat(2,minmax(0,1fr));margin:12px 0"><div class="stat"><b>'+(x.inventory_check_status==='checked'||x.inventory_check_status==='partial'?Number(x.in_stock_products||0):'—')+'</b><span class="muted">In-store products confirmed at this branch</span><div class="muted">'+esc(x.inventory_check_status==='unsupported'?'Branch check not supported':x.inventory_check_status==='error'?'Branch check failed':x.inventory_check_status==='checked'||x.inventory_check_status==='partial'?'Based on branch-specific checks':'Not checked')+'</div></div><div class="stat"><b>'+Number(x.online_in_stock_products||0)+'</b><span class="muted">Online products in stock</span><div class="muted">Retailer-wide · '+Number(x.online_listings||0)+' verified listings; not branch-specific</div></div></div><details><summary>Online inventory · '+Number(x.online_in_stock_products||0)+' in stock / '+Number(x.online_listings||0)+' total retailer listings</summary>'+((products.filter(p=>p.retailer===x.retailer&&p.availability==='in_stock').length)?products.filter(p=>p.retailer===x.retailer&&p.availability==='in_stock').map(p=>'<div class="muted"><a href="'+esc(p.url)+'" target="_blank">'+esc(p.title)+'</a> · '+esc(p.price||'Price not listed')+' · In stock online</div>').join(''):'<div class="muted">No verified online in-stock listings currently recorded for this retailer.</div>')+'</details><details><summary>View branch inventory</summary>'+((inventory.filter(y=>y.store_id===x.id).length)?inventory.filter(y=>y.store_id===x.id).map(y=>'<div class="muted">'+esc(y.product_title)+' — '+(y.status==='in_stock'?'In stock — '+esc(y.quantity_label):y.status==='out_of_stock'?'Out of stock':'Unknown')+' · '+esc(y.checked_at||'')+' · <a href="'+esc(y.source_url)+'" target="_blank">Retailer product page</a><div class="muted">'+esc(y.detail||'')+'</div></div>').join(''):'<div class="muted">No verified branch-specific product results. This does not mean the store is out of stock.</div>')+'</details></div><span class="pill">'+esc(x.inventory_check_time?'Checked '+new Date(x.inventory_check_time).toLocaleString():'Not checked')+'</span></div>':mode==='products'?'<div class="item"><div><b><a href="'+esc(x.url)+'" target="_blank">'+esc(x.title)+'</a></b><div class="muted">'+esc(x.retailer)+' · '+esc(x.price||'Price not listed')+' · '+esc(x.seller_name||'Seller not listed')+'</div><div class="muted">Checked '+esc(x.stock_checked_at||x.last_checked||'unknown')+'</div></div><span class="pill">'+(x.availability==='in_stock'?'In stock':x.availability==='out_of_stock'?'Out of stock':'Unknown')+'</span></div>':'<div class="item"><div><b>'+esc(x.kind)+' · '+esc(x.status)+'</b><div class="muted">'+esc(x.message)+'</div></div><span class="pill">'+esc(x.started_at)+'</span></div>').join(''):'<p class="muted">No matching records yet. Run a scan to populate this section.</p>'}
+function draw(){let q=document.getElementById('q').value.toLowerCase(),r=document.getElementById('retailer').value,a=document.getElementById('availability').value;let rows=mode==='stores'?[...stores].sort((a,b)=>Number(b.in_stock_products||0)-Number(a.in_stock_products||0)||Number(b.online_in_stock_products||0)-Number(a.online_in_stock_products||0)||Number(a.distance||0)-Number(b.distance||0)):mode==='products'?products:history;rows=rows.filter(x=>(!r||x.retailer===r)&&(!a||x.availability===a)&&JSON.stringify(x).toLowerCase().includes(q));document.getElementById('list').innerHTML=rows.length?rows.map(x=>mode==='stores'?'<div class="item"><div><b>'+esc(x.name)+'</b><div class="muted">'+esc(x.retailer)+' · '+esc(x.address||x.city||'Address not listed')+'</div><div class="muted">'+Number(x.distance).toFixed(1)+' miles from 22601 · <a href="'+esc(x.source_url)+'" target="_blank">Store page</a></div><div class="grid" style="grid-template-columns:repeat(2,minmax(0,1fr));margin:12px 0"><div class="stat"><b>'+(x.inventory_check_status==='checked'||x.inventory_check_status==='partial'?Number(x.in_stock_products||0):'—')+'</b><span class="muted">In-store products confirmed at this branch</span><div class="muted">'+esc(x.inventory_check_status==='unsupported'?'Branch check not supported':x.inventory_check_status==='error'?'Branch check failed':x.inventory_check_status==='checked'||x.inventory_check_status==='partial'?'Based on branch-specific checks':'Not checked')+'</div></div><div class="stat"><b>'+Number(x.online_in_stock_products||0)+'</b><span class="muted">Online products in stock</span><div class="muted">Retailer-wide · '+Number(x.online_listings||0)+' verified listings; not branch-specific</div></div></div><details><summary>Online inventory · '+Number(x.online_in_stock_products||0)+' in stock / '+Number(x.online_listings||0)+' total retailer listings</summary>'+((products.filter(p=>p.retailer===x.retailer&&Number(p.seller_verified)===1&&p.availability==='in_stock').length)?products.filter(p=>p.retailer===x.retailer&&Number(p.seller_verified)===1&&p.availability==='in_stock').map(p=>'<div class="muted"><a href="'+esc(p.url)+'" target="_blank">'+esc(p.title)+'</a> · '+esc(p.price||'Price not listed')+' · In stock online</div>').join(''):'<div class="muted">No verified online in-stock listings currently recorded for this retailer.</div>')+'</details><details><summary>View branch inventory</summary>'+((inventory.filter(y=>y.store_id===x.id).length)?inventory.filter(y=>y.store_id===x.id).map(y=>'<div class="muted">'+esc(y.product_title)+' — '+(y.status==='in_stock'?'In stock — '+esc(y.quantity_label):y.status==='out_of_stock'?'Out of stock':'Unknown')+' · '+esc(y.checked_at||'')+' · <a href="'+esc(y.source_url)+'" target="_blank">Retailer product page</a><div class="muted">'+esc(y.detail||'')+'</div></div>').join(''):'<div class="muted">No verified branch-specific product results. This does not mean the store is out of stock.</div>')+'</details></div><span class="pill">'+esc(x.inventory_check_time?'Checked '+new Date(x.inventory_check_time).toLocaleString():'Not checked')+'</span></div>':mode==='products'?'<div class="item"><div><b><a href="'+esc(x.url)+'" target="_blank">'+esc(x.title)+'</a></b><div class="muted">'+esc(x.retailer)+' · '+esc(x.price||'Price not listed')+' · '+(Number(x.seller_verified)===1?'<span class="ok">Retailer-sold listing</span>':(String(x.seller_name||'').toLowerCase().includes('third-party')?'<span class="warn">Third-party seller</span>':'<span class="warn">Seller unverified</span>'))+' · '+esc(x.seller_name||'Seller not listed')+'</div><div class="muted">Checked '+esc(x.stock_checked_at||x.last_checked||'unknown')+'</div></div><span class="pill">'+(x.availability==='in_stock'?'In stock':x.availability==='out_of_stock'?'Out of stock':'Unknown')+'</span></div>':'<div class="item"><div><b>'+esc(x.kind)+' · '+esc(x.status)+'</b><div class="muted">'+esc(x.message)+'</div></div><span class="pill">'+esc(x.started_at)+'</span></div>').join(''):'<p class="muted">No matching records yet. Run a scan to populate this section.</p>'}
 async function scan(kind){let m=document.getElementById('msg');m.textContent='Starting scan…';try{let r=await fetch('/api/scan?kind='+kind,{method:'POST'}),d=await r.json();m.textContent=d.message||d.error||'Scan started';if(!r.ok)return;let tries=0;let timer=setInterval(async()=>{tries++;await load();let running=history.some(x=>x.status==='running');if(!running||tries>=180){clearInterval(timer);m.textContent=running?'Scan is still running; you can keep using the dashboard.':'Scan finished. '+(history[0]?.message||'Results refreshed.')}},4000)}catch(e){m.textContent='Scan failed: '+e}}
 load();setInterval(load,60000);
 </script></body></html>"""
@@ -906,17 +919,24 @@ def health():
  except Exception as e:return jsonify(ok=False,error=str(e)),500
 @app.get("/api/stores")
 def api_stores():
- c=conn();rows=[dict(x) for x in c.execute("""SELECT s.*,COALESCE(SUM(CASE WHEN i.status='in_stock' THEN 1 ELSE 0 END),0) AS in_stock_products,COUNT(i.product_url) AS branch_product_results,(SELECT COUNT(*) FROM products p WHERE p.retailer=s.retailer AND p.seller_verified=1 AND p.availability='in_stock') AS online_in_stock_products,(SELECT COUNT(*) FROM products p WHERE p.retailer=s.retailer AND p.seller_verified=1) AS online_listings,MAX(i.checked_at) AS inventory_checked_at,MAX(k.status) AS inventory_check_status,MAX(k.checked_at) AS inventory_check_time FROM stores s LEFT JOIN store_inventory i ON i.store_id=s.id LEFT JOIN store_inventory_checks k ON k.store_id=s.id GROUP BY s.id ORDER BY s.distance,s.retailer""")];c.close();return jsonify(stores=rows)
+ allowed=tuple(RETAILERS);marks=",".join("?" for _ in allowed)
+ query=f"""SELECT s.*,COALESCE(SUM(CASE WHEN i.status='in_stock' THEN 1 ELSE 0 END),0) AS in_stock_products,COUNT(i.product_url) AS branch_product_results,(SELECT COUNT(*) FROM products p WHERE p.retailer=s.retailer AND p.seller_verified=1 AND p.availability='in_stock') AS online_in_stock_products,(SELECT COUNT(*) FROM products p WHERE p.retailer=s.retailer AND p.seller_verified=1) AS online_listings,MAX(i.checked_at) AS inventory_checked_at,MAX(k.status) AS inventory_check_status,MAX(k.checked_at) AS inventory_check_time FROM stores s LEFT JOIN store_inventory i ON i.store_id=s.id LEFT JOIN store_inventory_checks k ON k.store_id=s.id WHERE s.retailer IN ({marks}) GROUP BY s.id ORDER BY s.distance,s.retailer"""
+ c=conn();rows=[dict(x) for x in c.execute(query,allowed)];c.close();return jsonify(stores=rows)
 @app.get("/api/retailer-scan-status")
 def api_retailer_scan_status():
- c=conn();rows=[dict(x) for x in c.execute("SELECT retailer,status,checked_at,product_count,detail FROM retailer_scan_status ORDER BY retailer")];c.close();return jsonify(retailers=rows)
+ allowed=tuple(RETAILERS);marks=",".join("?" for _ in allowed)
+ c=conn();rows=[dict(x) for x in c.execute(f"SELECT retailer,status,checked_at,product_count,detail FROM retailer_scan_status WHERE retailer IN ({marks}) ORDER BY retailer",allowed)];c.close();return jsonify(retailers=rows)
 
 @app.get("/api/inventory")
 def api_inventory():
- c=conn();rows=[dict(x) for x in c.execute("""SELECT i.*,s.name AS store_name,s.retailer,s.address,s.city,s.state FROM store_inventory i JOIN stores s ON s.id=i.store_id ORDER BY s.distance,s.retailer,s.name,i.product_title""")];c.close();return jsonify(inventory=rows)
+ allowed=tuple(RETAILERS);marks=",".join("?" for _ in allowed)
+ c=conn();rows=[dict(x) for x in c.execute(f"""SELECT i.*,s.name AS store_name,s.retailer,s.address,s.city,s.state FROM store_inventory i JOIN stores s ON s.id=i.store_id WHERE s.retailer IN ({marks}) ORDER BY s.distance,s.retailer,s.name,i.product_title""",allowed)];c.close();return jsonify(inventory=rows)
 @app.get("/api/products")
 def api_products():
- c=conn();rows=[dict(x) for x in c.execute("SELECT * FROM products WHERE seller_verified=1 ORDER BY popularity_score DESC,last_seen DESC LIMIT 2000")];c.close();return jsonify(products=rows)
+  # Include first-party and third-party offers from the selected retailer sites.
+ allowed=tuple(RETAILERS);marks=",".join("?" for _ in allowed)
+ query=f"SELECT * FROM products WHERE retailer IN ({marks}) ORDER BY CASE WHEN seller_verified=1 THEN 0 ELSE 1 END,popularity_score DESC,last_seen DESC LIMIT 2000"
+ c=conn();rows=[dict(x) for x in c.execute(query,allowed)];c.close();return jsonify(products=rows)
 @app.get("/api/history")
 def api_history():
  c=conn();rows=[dict(x) for x in c.execute("SELECT * FROM poketrack_scan_runs ORDER BY id DESC LIMIT 100")];c.close();return jsonify(runs=rows)
