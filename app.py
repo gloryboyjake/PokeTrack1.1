@@ -700,6 +700,8 @@ def search_products(retailer, progress_callback=None):
   except Exception as e:
    log.warning("Retailer product page parse failed for %s (%s): %s",retailer,u,e)
  c.commit(); c.close()
+ if found and not products:
+  raise RuntimeError(f"{retailer} exposed {len(found)} candidate URLs, but none yielded a parseable Pokémon TCG product page")
  log.info("%s: %s retailer and marketplace Pokémon TCG listings recorded from %s candidates",retailer,len(products),len(found))
  return products
 
