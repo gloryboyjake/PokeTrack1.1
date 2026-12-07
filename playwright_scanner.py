@@ -22,8 +22,6 @@ RETAILERS = {
     "Barnes & Noble": {"home": "https://www.barnesandnoble.com/", "domains": ["barnesandnoble.com"]},
     "Costco": {"home": "https://www.costco.com/", "domains": ["costco.com"]},
     "Sam's Club": {"home": "https://www.samsclub.com/", "domains": ["samsclub.com"]},
-    "Walgreens": {"home": "https://www.walgreens.com/", "domains": ["walgreens.com"]},
-    "Dollar General": {"home": "https://www.dollargeneral.com/", "domains": ["dollargeneral.com"]},
     "Hobby Lobby": {"home": "https://www.hobbylobby.com/", "domains": ["hobbylobby.com"]},
     "Books-A-Million": {"home": "https://www.booksamillion.com/", "domains": ["booksamillion.com"]},
     "Gabe's": {"home": "https://www.gabesstores.com/", "domains": ["gabesstores.com"]},
