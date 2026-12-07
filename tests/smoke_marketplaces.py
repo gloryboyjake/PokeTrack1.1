@@ -44,16 +44,16 @@ def main():
             print(f"{source}: HTTP {response.status_code} | {outcome} | "
                   f"{len(response.text or '')} chars | {len(product_links)} direct / "
                   f"{len(fallback_links)} rendered-fallback product links | title={page_title[:100]}")
-            if source == "Whatnot" and product_links:
+            if source in ("Whatnot", "TCGplayer") and (product_links or fallback_links):
                 radar.RESTOCKR_TERMS_CACHE = []
                 radar.RESTOCKR_TERMS_CACHE_AT = time.time()
-                scanned = radar.search_products("Whatnot")
+                scanned = radar.search_products(source)
                 stock_counts = {
                     "in_stock": sum(x.get("availability") == "in_stock" for x in scanned),
                     "out_of_stock": sum(x.get("availability") == "out_of_stock" for x in scanned),
                     "unknown": sum(x.get("availability") == "unknown" for x in scanned),
                 }
-                print(f"Whatnot live product-page scan: {len(scanned)} listings saved | {stock_counts}")
+                print(f"{source} live product-page scan: {len(scanned)} listings saved | {stock_counts}")
         except Exception as exc:
             print(f"{source}: request failed | {type(exc).__name__}: {str(exc)[:180]}")
 
