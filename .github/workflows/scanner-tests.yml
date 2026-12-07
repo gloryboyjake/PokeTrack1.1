@@ -7,7 +7,7 @@ on:
 jobs:
   scanner-tests:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -20,3 +20,5 @@ jobs:
         run: python -m py_compile app.py
       - name: Run scanner regression tests
         run: python -m unittest discover -s tests -v
+      - name: Live retailer/store-directory QA
+        run: python tests/live_qa.py
