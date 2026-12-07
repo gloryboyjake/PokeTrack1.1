@@ -83,18 +83,29 @@ def db():
     conn = sqlite3.connect(DB_PATH, timeout=30)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA busy_timeout = 30000")
-    conn.execute("PRAGMA journal_mode = WAL")
     conn.executescript(SCHEMA)
+    # Enable WAL once it is safe to do so. If another worker is opening a
+    # connection at the same time, keep serving with the configured busy
+    # timeout rather than failing the request.
+    try:
+        conn.execute("PRAGMA journal_mode = WAL")
+    except sqlite3.OperationalError as exc:
+        log.warning("Could not enable SQLite WAL on this connection: %s", exc)
     # Old in_stock values came from HTML text/search snippets, not a verified
-    # retailer inventory response. Downgrade them so stale false positives
-    # cannot remain visible as confirmed stock.
-    conn.execute("""
-        UPDATE products
-        SET availability='unknown', source='legacy_unverified'
+    # retailer inventory response. Only run the downgrade when such rows exist.
+    legacy = conn.execute("""
+        SELECT COUNT(*) FROM products
         WHERE availability='in_stock'
           AND source NOT LIKE 'retailer_api_verified:%'
-    """)
-    conn.commit()
+    """).fetchone()[0]
+    if legacy:
+        conn.execute("""
+            UPDATE products
+            SET availability='unknown', source='legacy_unverified'
+            WHERE availability='in_stock'
+              AND source NOT LIKE 'retailer_api_verified:%'
+        """)
+        conn.commit()
     return conn
 
 def clean_url(url):
