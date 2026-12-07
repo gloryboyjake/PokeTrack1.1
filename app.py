@@ -534,7 +534,7 @@ def search_products(retailer, progress_callback=None):
  if retailer in MARKETPLACES and not found:
   rendered=jina_read_url(catalog,timeout=12)
   if rendered and rendered.ok:
-   for match in re.finditer(r'\\[([^\\]\\n]{3,250})\\]\\((https?://[^)\\s]+)\\)',rendered.text or ""):
+   for match in re.finditer(r'\[([^\]\n]{3,250})\]\((https?://[^)\s]+)\)',rendered.text or ""):
     add_candidate(match.group(2).rstrip(".,"),match.group(1).strip())
   if not found:
    raise RuntimeError(f"{retailer} catalog was reachable but exposed no parseable Pokémon TCG product links")
