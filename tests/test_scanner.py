@@ -120,8 +120,7 @@ class RadarBranchTests(unittest.TestCase):
                     html += f'<a rel="next" href="https://www.barnesandnoble.com/shop/pokemon?page={page+1}">Next</a>'
             return SimpleNamespace(text=html, ok=True, status_code=200,
                                    raise_for_status=lambda: None)
-        with patch.object(radar, "restockr_product_terms", return_value=[]), \\
-             patch.object(radar, "retailer_get", side_effect=fake_get):
+        with patch.object(radar, "restockr_product_terms", return_value=[]), patch.object(radar, "retailer_get", side_effect=fake_get):
             radar.search_products("Barnes & Noble")
         catalog_calls = [u for u in calls if "/shop/pokemon" in u or "page=" in u]
         self.assertEqual(len(catalog_calls), 10)
@@ -129,8 +128,7 @@ class RadarBranchTests(unittest.TestCase):
     def test_successful_empty_catalog_is_not_reported_as_zero_stock(self):
         html = '<html><body>No matching products</body></html>'
         fake = SimpleNamespace(text=html, ok=True, status_code=200, raise_for_status=lambda: None)
-        with patch.object(radar, "restockr_product_terms", return_value=[]), \\
-             patch.object(radar, "retailer_get", return_value=fake):
+        with patch.object(radar, "restockr_product_terms", return_value=[]), patch.object(radar, "retailer_get", side_effect=fake_get):
             with self.assertRaisesRegex(RuntimeError, "zero stock was not inferred"):
                 radar.search_products("Barnes & Noble")
 
