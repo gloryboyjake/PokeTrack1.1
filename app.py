@@ -294,7 +294,7 @@ def direct_catalog_url(retailer):
 def is_pokemon_tcg_title(title):
  title=(title or "").lower()
  if not re.search(r'pokemon|pokémon',title): return False
- if re.search(r'figure|plush|costume|apparel|backpack|toy car|lunch box|\bcoin\b|sleeves|playmat|binder|deck box|toploader|storage box',title): return False
+ if re.search(r'figure|plush|costume|apparel|backpack|toy car|lunch box|\bcoin\b|sleeves|playmat|binder|deck box|toploader|storage box|paperback|hardcover|\bbook\b|novel|storybook|reading set',title): return False
  return bool(re.search(r'trading card|tcg|booster|elite trainer|etb|collection box|blister|tin|deck|card pack|card game',title))
 def verify_retailer_seller(retailer, page_text):
  raw_text=page_text or ""
@@ -304,6 +304,7 @@ def verify_retailer_seller(retailer, page_text):
  sellers+=re.findall(r'sold\s*(?:and|&)\s*shipped\s*by\s+([a-z0-9 .&-]{2,60})',raw_text,re.I)
  sellers+=re.findall(r'sold by\s+([a-z0-9 .&-]{2,60})',raw_text,re.I)
  sellers=[re.sub(r"\s+"," ",x).strip(" .,:;") for x in sellers]
+ sellers=[x for x in sellers if not re.search(r"\b(?:mon|tue|wed|thu|fri|sat|sun|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\b|\b20\d{2}\b",x,re.I) and not re.fullmatch(r"[\d .,:;-]+",x)]
  expected=aliases.get(retailer,(retailer.lower(),))
  if sellers:
   # Treat the first/featured seller as the offer seller; a secondary retailer
