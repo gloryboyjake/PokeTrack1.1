@@ -47,13 +47,16 @@ def main():
             if source in ("Whatnot", "TCGplayer") and (product_links or fallback_links):
                 radar.RESTOCKR_TERMS_CACHE = []
                 radar.RESTOCKR_TERMS_CACHE_AT = time.time()
-                scanned = radar.search_products(source)
-                stock_counts = {
-                    "in_stock": sum(x.get("availability") == "in_stock" for x in scanned),
-                    "out_of_stock": sum(x.get("availability") == "out_of_stock" for x in scanned),
-                    "unknown": sum(x.get("availability") == "unknown" for x in scanned),
-                }
-                print(f"{source} live product-page scan: {len(scanned)} listings saved | {stock_counts}")
+                try:
+                    scanned = radar.search_products(source)
+                    stock_counts = {
+                        "in_stock": sum(x.get("availability") == "in_stock" for x in scanned),
+                        "out_of_stock": sum(x.get("availability") == "out_of_stock" for x in scanned),
+                        "unknown": sum(x.get("availability") == "unknown" for x in scanned),
+                    }
+                    print(f"{source} live product-page scan: {len(scanned)} listings saved | {stock_counts}")
+                except Exception as exc:
+                    print(f"{source} live product-page scan unavailable: {type(exc).__name__}: {str(exc)[:180]}")
         except Exception as exc:
             print(f"{source}: request failed | {type(exc).__name__}: {str(exc)[:180]}")
 
