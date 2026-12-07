@@ -470,9 +470,9 @@ def watchlist_sku_for_title(title):
 
 def purchase_access_from_text(page_text):
  text=(page_text or "").lower()
- if re.search(r"available by invitation|available by invite|ask for an invite|invitation required|exclusive sales event",text):
+ if re.search(r"available by invitation|available by invite|ask for an invite|invitation required|exclusive sales event|invite[- ]only|request an invitation",text):
   return "invite_required","Invitation required — request an invite; do not count as open checkout stock."
- if re.search(r"raffle|product drawing|purchase drawing|sweepstakes|enter to win|entry window",text):
+ if re.search(r"raffle|product drawing|purchase drawing|sweepstakes|enter to win|entry window|register for a chance|chance to purchase|drawing registration",text):
   return "raffle","Raffle/drawing entry required — track separately from ordinary stock."
  return "standard","Standard purchase flow; availability still depends on the retailer's stock signal."
 
@@ -484,6 +484,10 @@ def retailer_product_url_is_valid(retailer,url):
  if path.startswith(("/search","/s/","/q/","/c/","/category/","/browse/")): return False
  return True
 
+def bestbuy_sku_product_url(sku,title):
+ slug=re.sub(r"[^a-z0-9]+","-",title.lower().replace("pokémon","pokemon")).strip("-")
+ return f"https://www.bestbuy.com/product/{slug}/{sku}"
+
 def search_products(retailer, progress_callback=None):
  global GOOGLE_RATE_LIMITED
  catalog=direct_catalog_url(retailer)
@@ -492,8 +496,7 @@ def search_products(retailer, progress_callback=None):
  if retailer=="Best Buy":
   for sku,title in BESTBUY_SKU_WATCHLIST.items():
    # Best Buy product pages resolve from a human-readable slug plus the exact SKU.
-   slug=re.sub(r"[^a-z0-9]+","-",title.lower().replace("pokémon","pokemon")).strip("-")
-   found[f"https://www.bestbuy.com/product/{slug}/{sku}"]=title
+   found[bestbuy_sku_product_url(sku,title)]=title
   for sku,(title,url) in BESTBUY_MARKETPLACE_SKU_URLS.items():
    found[url]=title
  def add_candidate(raw_url,title):
@@ -670,7 +673,7 @@ def search_products(retailer, progress_callback=None):
  # Search-engine results supplement retailer catalog pages, sitemaps and curated seeds.
  products=[]; c=conn()
  if retailer=="Best Buy":
-  keep_urls=[f"https://www.bestbuy.com/product/pokemon/{sku}" for sku in BESTBUY_SKU_WATCHLIST]
+  keep_urls=[bestbuy_sku_product_url(sku,title) for sku,title in BESTBUY_SKU_WATCHLIST.items()]
   keep_urls.extend(url for _,url in BESTBUY_MARKETPLACE_SKU_URLS.values())
   placeholders=",".join("?" for _ in keep_urls)
   c.execute(f"DELETE FROM products WHERE retailer=? AND url NOT IN ({placeholders})",("Best Buy",*keep_urls))
@@ -773,7 +776,7 @@ def search_products(retailer, progress_callback=None):
     log.info("%s candidate %s rejected: seller not verified (%s)",retailer,candidate_index,title[:100])
     continue
    stock=online_stock_status(page_text,embedded+" "+page.text,retailer)
-   purchase_mode,purchase_detail=purchase_access_from_text(verification_text)
+   purchase_mode,purchase_detail=purchase_access_from_text(verification_text+" "+page.text)
    # Invitation and raffle pages are actionable leads, not open-to-everyone stock.
    if purchase_mode=="invite_required": stock="invite_required"
    elif purchase_mode=="raffle": stock="raffle"
