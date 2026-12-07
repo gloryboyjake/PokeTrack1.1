@@ -1,0 +1,36 @@
+import os
+from bs4 import BeautifulSoup
+from urllib.parse import urljoin
+
+os.environ.setdefault("DB_PATH", "/tmp/poketrack-marketplace-smoke.db")
+os.environ.setdefault("START_ZIP", "22601")
+os.environ.setdefault("RADIUS_MILES", "80")
+
+import app as radar
+
+
+def main():
+    for source in radar.MARKETPLACES:
+        url = radar.direct_catalog_url(source)
+        try:
+            response = radar.retailer_get(url, headers=radar.HEADERS, timeout=15)
+            soup = BeautifulSoup(response.text or "", "html.parser")
+            product_links = set()
+            for anchor in soup.select("a[href]"):
+                title = anchor.get_text(" ", strip=True)
+                candidate = urljoin(url, anchor.get("href", ""))
+                if (title and radar.is_pokemon_tcg_title(title)
+                        and radar.retailer_domain_match(candidate, radar.MARKETPLACES[source][0])
+                        and radar.retailer_product_url_is_valid(source, candidate)):
+                    product_links.add(candidate)
+            page_title = soup.title.get_text(" ", strip=True) if soup.title else "(no title)"
+            outcome = "reachable" if response.ok else "blocked/error response"
+            print(f"{source}: HTTP {response.status_code} | {outcome} | "
+                  f"{len(response.text or '')} chars | {len(product_links)} candidate product links | "
+                  f"title={page_title[:100]}")
+        except Exception as exc:
+            print(f"{source}: request failed | {type(exc).__name__}: {str(exc)[:180]}")
+
+
+if __name__ == "__main__":
+    main()
