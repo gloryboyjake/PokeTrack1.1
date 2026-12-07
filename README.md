@@ -20,7 +20,7 @@ A Flask API for discovering Pokémon TCG product listings. Product discovery and
 - `GET /api/retailer-status`
 - `GET /api/history`
 
-Configured discovery retailers: Target, Walmart, Best Buy, Amazon, Barnes & Noble, Costco, Sam's Club, Walgreens, Dollar General, Hobby Lobby, Books-A-Million, and Gabe's.
+Configured discovery retailers: Walmart, Target, Best Buy, Barnes & Noble, Costco, Sam's Club, Books-A-Million, Hobby Lobby, Gabe's, and Amazon.
 
 ## Playwright homepage-first scanning
 
