@@ -1,6 +1,6 @@
 # PokeTrack
 
-A Flask API for discovering Pokémon TCG product listings on retailer websites using public search result pages. No paid search API key is required.
+A Flask API for discovering Pokémon TCG product listings. Product discovery and stock verification are separate: search results and ordinary HTML pages may discover a listing, but they cannot confirm inventory.
 
 ## Deploy on Railway
 
@@ -19,8 +19,18 @@ A Flask API for discovering Pokémon TCG product listings on retailer websites u
 - `GET /api/retailer-status`
 - `GET /api/history`
 
-Configured retailers: Target, Walmart, Best Buy, Amazon, Barnes & Noble, Costco, Sam's Club, Walgreens, Dollar General, Hobby Lobby, Books-A-Million, and Gabe's.
+Configured discovery retailers: Target, Walmart, Best Buy, Amazon, Barnes & Noble, Costco, Sam's Club, Walgreens, Dollar General, Hobby Lobby, Books-A-Million, and Gabe's.
 
-## Important limitations
+## Stock verification rules
 
-This first version discovers online product pages, not verified shelf-level inventory at individual store branches. A retailer is marked `in_stock` or `out_of_stock` only when its product page or search snippet contains explicit availability wording; otherwise it remains `unknown`. Search engines and retailers may block automated requests or change page markup, so scan results are best-effort discovery, not guaranteed live inventory. No stock counts are fabricated.
+- Search results and ordinary product-page HTML are discovery evidence only. They are never treated as proof of stock.
+- A discovered listing without a verified inventory response is stored as `unknown`, not `in_stock`.
+- Existing `in_stock` rows created by the old HTML/snippet classifier are automatically downgraded to `unknown` unless their source is explicitly tagged `retailer_api_verified:`.
+- The database write layer rejects any `in_stock` update that does not come from a source tagged `retailer_api_verified:`.
+- The current repository does not yet contain retailer-specific inventory API adapters. Those require the exact public/authorized JSON endpoint and response fields for each retailer; do not guess endpoint URLs or interpret generic words like "pickup" or "add to cart" as stock.
+- Store-level shelf inventory is separate from online ship-to-home or pickup availability. A verified online offer must not be presented as a shelf count.
+- Search engines and retailers may block automated requests or change page markup, so product discovery remains best-effort. No stock counts are fabricated.
+
+## Next integration step
+
+For each retailer, capture a product-page Network > Fetch/XHR request that returns the relevant SKU/TCIN/item ID and fulfillment/availability fields. Share the sanitized request URL, method, required non-secret headers, and a sample JSON response. Remove cookies, authorization tokens, session IDs, and other secrets before sharing. The matching adapter can then be implemented and tested against the actual response schema. If a retailer does not expose an authorized stable endpoint, keep its result `unknown` rather than attempting to evade its anti-bot protections.
