@@ -1,0 +1,114 @@
+import os
+import tempfile
+import threading
+import time
+import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
+
+_TEST_DB = tempfile.NamedTemporaryFile(prefix="poketrack-test-", suffix=".db", delete=False)
+_TEST_DB.close()
+os.environ["DB_PATH"] = _TEST_DB.name
+os.environ["START_ZIP"] = "22601"
+os.environ["RADIUS_MILES"] = "80"
+
+import app as radar
+
+
+class RadarBranchTests(unittest.TestCase):
+    def setUp(self):
+        with radar.conn() as db:
+            for table in ("products", "stores", "store_inventory", "store_inventory_checks",
+                          "retailer_scan_status", "poketrack_scan_runs"):
+                db.execute(f"DELETE FROM {table}")
+
+    def test_health_and_dashboard_data_endpoints(self):
+        client = radar.app.test_client()
+        self.assertEqual(client.get("/health").status_code, 200)
+        self.assertTrue(client.get("/api/stores").get_json()["stores"] == [])
+        self.assertTrue(client.get("/api/products").get_json()["products"] == [])
+        self.assertEqual(len(radar.RETAILERS), 10)
+        self.assertIn("Amazon", radar.RETAILERS)
+        self.assertNotIn("Dollar General", radar.RETAILERS)
+        self.assertNotIn("Walgreens", radar.RETAILERS)
+
+    def test_marketplace_seller_is_retained_but_not_verified(self):
+        ok, seller = radar.verify_retailer_seller(
+            "Walmart", '{"seller":{"name":"Marketplace Seller"}}'
+        )
+        self.assertFalse(ok)
+        self.assertEqual(seller, "Marketplace Seller")
+        ok, seller = radar.verify_retailer_seller(
+            "Walmart", '{"seller":{"name":"Walmart.com"}}'
+        )
+        self.assertTrue(ok)
+        self.assertEqual(seller, "Walmart")
+
+    def test_products_api_includes_both_seller_types_retailer_first(self):
+        db = radar.conn()
+        stamp = radar.now()
+        rows = [
+            ("Walmart", "Marketplace Pokemon TCG ETB", "https://www.walmart.com/ip/marketplace/1", 0, "Marketplace Seller"),
+            ("Walmart", "Retailer Pokemon TCG ETB", "https://www.walmart.com/ip/2", 1, "Walmart"),
+        ]
+        for retailer, title, url, verified, seller in rows:
+            db.execute(
+                """INSERT INTO products(retailer,title,url,price,availability,source,first_seen,last_seen,
+                   last_checked,seller_verified,seller_name,popularity_score,popularity_reason,
+                   discovery_sources,stock_checked_at)
+                   VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (retailer,title,"$49.99",url,"in_stock","test",stamp,stamp,stamp,verified,seller,0,"test","unit test",stamp)
+            )
+        db.commit()
+        db.close()
+        products = radar.app.test_client().get("/api/products").get_json()["products"]
+        self.assertEqual(len(products), 2)
+        self.assertEqual(products[0]["seller_name"], "Walmart")
+        self.assertEqual(products[1]["seller_name"], "Marketplace Seller")
+        self.assertEqual(products[1]["seller_verified"], 0)
+
+    def test_catalog_discovery_stops_at_ten_pages(self):
+        calls = []
+        def fake_get(url, **kwargs):
+            calls.append(url)
+            page = len(calls)
+            html = ""
+            if page < 12:
+                html = f'<a rel="next" href="https://www.barnesandnoble.com/s/pokemon?page={page+1}">Next</a>'
+            return SimpleNamespace(text=html, ok=True, status_code=200,
+                                   raise_for_status=lambda: None)
+        with patch.object(radar, "restockr_product_terms", return_value=[]), \
+             patch.object(radar, "retailer_get", side_effect=fake_get):
+            radar.search_products("Barnes & Noble")
+        self.assertEqual(len(calls), 10)
+
+    def test_scan_runs_retailers_in_parallel_and_records_each_result(self):
+        lock = threading.Lock()
+        active = 0
+        peak = 0
+        def fake_search(retailer, progress_callback=None):
+            nonlocal active, peak
+            with lock:
+                active += 1
+                peak = max(peak, active)
+            if progress_callback:
+                progress_callback(0.5, retailer + " test")
+            time.sleep(0.04)
+            with lock:
+                active -= 1
+            return []
+        with patch.object(radar, "search_products", side_effect=fake_search), \
+             patch.object(radar, "restockr_product_terms", return_value=[]):
+            result = radar.run_scan("products")
+        self.assertEqual(result["status"], "completed")
+        self.assertGreaterEqual(peak, 2)
+        self.assertLessEqual(peak, 3)
+        db = radar.conn()
+        rows = db.execute("SELECT retailer,status FROM retailer_scan_status").fetchall()
+        db.close()
+        self.assertEqual(len(rows), 10)
+        self.assertTrue(all(row["status"] == "successful" for row in rows))
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
