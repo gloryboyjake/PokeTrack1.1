@@ -117,8 +117,8 @@ class RadarBranchTests(unittest.TestCase):
             ok=True,
             text="[Pokemon TCG Elite Trainer Box](https://www.ebay.com/itm/12345)"
         )
-        with patch.object(radar, "restockr_product_terms", return_value=[]), \\
-             patch.object(radar, "retailer_get", side_effect=fake_get), \\
+        with patch.object(radar, "restockr_product_terms", return_value=[]), \
+             patch.object(radar, "retailer_get", side_effect=fake_get), \
              patch.object(radar, "jina_read_url", return_value=rendered) as fallback:
             products = radar.search_products("eBay")
         fallback.assert_called_once()
