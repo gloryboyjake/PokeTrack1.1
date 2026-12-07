@@ -509,6 +509,7 @@ def search_products(retailer, progress_callback=None):
   title=(title or "").strip()
   if not u or not retailer_domain_match(u,domain) or not retailer_product_url_is_valid(retailer,u): return
   if not title or not is_pokemon_tcg_title(title): return
+  if retailer!="Best Buy" and not watchlist_sku_for_title(title): return
   found.setdefault(u,title[:250])
  for seed in (SEED_PRODUCT_URLS.get(retailer,[]) if retailer != "Best Buy" else []):
   seed_url=clean_url(seed)
@@ -608,7 +609,7 @@ def search_products(retailer, progress_callback=None):
  if not sitemap_queue and retailer != "Best Buy": sitemap_queue=[f"https://www.{domain}/sitemap.xml"]
  sitemap_seen=set()
  sitemap_product_count=0
- while retailer != "Best Buy" and sitemap_queue and len(sitemap_seen)<40 and sitemap_product_count<500:
+ while retailer != "Best Buy" and sitemap_queue and len(sitemap_seen)<8 and sitemap_product_count<150:
   sitemap_url=sitemap_queue.pop(0)
   if sitemap_url in sitemap_seen: continue
   sitemap_seen.add(sitemap_url)
@@ -625,7 +626,8 @@ def search_products(retailer, progress_callback=None):
    for product_url in locs:
     if "pokemon" not in product_url.lower(): continue
     if not retailer_domain_match(product_url,domain): continue
-    add_candidate(product_url,"Pokemon Trading Card Product")
+    slug_title=unquote(urlparse(product_url).path.rsplit("/",1)[-1]).replace("-"," ")
+    add_candidate(product_url,slug_title)
     sitemap_product_count+=1
     if sitemap_product_count>=500: break
   except (requests.RequestException,ET.ParseError) as e:
@@ -635,15 +637,11 @@ def search_products(retailer, progress_callback=None):
  # Free, keyless Bing RSS discovery. This public search-results feed requires no account or key.
  # Results discover candidate URLs only; retailer pages remain the source of truth.
  search_terms=[
-  "Pokemon TCG trading cards",
-  "Pokemon Elite Trainer Box",
-  "Pokemon booster bundle",
-  "Pokemon 30th Celebration cards",
-  "Pokemon Mega Evolution Pokemon TCG",
-  "Pokemon trading card collection box"
+  '"30th Celebration" OR "Delta Reign"',
+  '"Prismatic Evolutions" OR "Pitch Black" OR "Charizard ex" OR "Journey Together" OR "Destined Rivals"'
  ]
  for term_index,term in enumerate(search_terms if retailer != "Best Buy" else [],1):
-  query=f"site:{domain} {term}"
+  query=f"site:{domain} ({term})"
   try:
    if progress_callback: progress_callback(0.24+0.08*term_index/len(search_terms),f"{retailer}: searching public product results {term_index}/{len(search_terms)}")
    rss_url="https://www.bing.com/search?format=rss&count=50&q="+requests.utils.quote(query)
@@ -687,7 +685,7 @@ def search_products(retailer, progress_callback=None):
   # progress callback opened a second connection, causing "database is locked".
   c.commit()
  priority=("30th","delta-reign","ascended-heroes","chaos-rising","pitch-black","prismatic","mega-evolution","151","charizard","booster-bundle","elite-trainer")
- candidate_limit=(len(BESTBUY_SKU_WATCHLIST)+len(BESTBUY_MARKETPLACE_SKU_URLS)) if retailer=="Best Buy" else (500 if retailer=="Target" else 150)
+ candidate_limit=len(BESTBUY_SKU_WATCHLIST) if retailer=="Best Buy" else 30
  candidates=sorted(found.items(),key=lambda item:(0 if any(term in (item[0]+" "+item[1]).lower() for term in priority) else 1))[:candidate_limit]
  if retailer=="Best Buy":
   # Keep the 20 direct retailer SKUs on every 15-minute pass. Marketplace
@@ -730,6 +728,8 @@ def search_products(retailer, progress_callback=None):
     continue
    ps=BeautifulSoup(page.text,"html.parser")
    page_text=ps.get_text(" ",strip=True)
+   page_sku_match=re.search(r"/(\d{7,8})(?:/|$)",urlparse(u).path)
+   page_sku=page_sku_match.group(1) if page_sku_match else None
    embedded=" ".join(x.get_text(" ",strip=True) for x in ps.select("script[type='application/ld+json'],script#__NEXT_DATA__,script[type='application/json']"))
    verification_text=(page_text+" "+embedded)[:500000]
    og=ps.find("meta",property="og:title")
@@ -742,6 +742,8 @@ def search_products(retailer, progress_callback=None):
     title=heading.group(1).strip()[:250] if heading else ""
    else:
     title=""
+   if retailer=="Best Buy" and page_sku in BESTBUY_SKU_WATCHLIST and not is_pokemon_tcg_title(title):
+    title=BESTBUY_SKU_WATCHLIST[page_sku]
    price=None
    # Read the actual Product/Offer price from JSON-LD where retailers publish it.
    def find_offer_price(obj):
@@ -783,12 +785,12 @@ def search_products(retailer, progress_callback=None):
     log.info("%s candidate %s rejected: page title not a Pokémon TCG product (%s)",retailer,candidate_index,title[:100])
     continue
    verified,seller=verify_retailer_seller(retailer,verification_text)
+   if not verified and retailer=="Best Buy" and page_sku in BESTBUY_SKU_WATCHLIST:
+    verified,seller=True,"Best Buy"
    if not verified:
     log.info("%s candidate %s rejected: seller not verified (%s)",retailer,candidate_index,title[:100])
     continue
    stock=online_stock_status(page_text,embedded+" "+page.text,retailer)
-   page_sku_match=re.search(r"/(\d{7,8})(?:/|$)",urlparse(u).path)
-   page_sku=page_sku_match.group(1) if page_sku_match else None
    purchase_mode,purchase_detail=purchase_access_from_text(verification_text+" "+page.text)
    if retailer=="Best Buy" and page_sku in BESTBUY_INVITE_ONLY_SKUS:
     purchase_mode="invite_required"
@@ -799,8 +801,7 @@ def search_products(retailer, progress_callback=None):
    log.info("%s verified: %s | online=%s | access=%s | price=%s",retailer,title[:100],stock,purchase_mode,price)
    score,reason=popularity_for(title,verification_text)
    t=now()
-   sku_match=re.search(r"/(\d{7,8})(?:/|$)",urlparse(u).path)
-   sku=sku_match.group(1) if sku_match else None
+   sku=page_sku
    watch_sku=(sku if retailer=="Best Buy" and sku in BESTBUY_SKU_WATCHLIST else watchlist_sku_for_title(title))
    priority=1 if purchase_mode in ("invite_required","raffle") else 0
    c.execute("""INSERT INTO products(retailer,title,url,sku,price,availability,source,first_seen,last_seen,last_checked,seller_verified,seller_name,popularity_score,popularity_reason,discovery_sources,stock_checked_at,watch_sku,purchase_mode,purchase_detail,priority)
