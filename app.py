@@ -354,7 +354,7 @@ RESTOCKR_TERMS_CACHE=[]
 RESTOCKR_TERMS_CACHE_AT=0
 def restockr_product_terms():
  global RESTOCKR_TERMS_CACHE,RESTOCKR_TERMS_CACHE_AT
- if RESTOCKR_TERMS_CACHE and time.time()-RESTOCKR_TERMS_CACHE_AT<21600:
+ if time.time()-RESTOCKR_TERMS_CACHE_AT<21600:
   return RESTOCKR_TERMS_CACHE
  terms=[]
  # TrackaLacker public Pokemon tracker catalog: product names, not retailer stock truth.
@@ -580,7 +580,7 @@ def search_products(retailer, progress_callback=None):
    return item,None
  fetched=[]
  if progress_callback: progress_callback(0.35,f"{retailer}: found {len(candidates)} product pages; checking {len(candidates_to_check)} not recently checked")
- with ThreadPoolExecutor(max_workers=4) as pool:
+ with ThreadPoolExecutor(max_workers=2) as pool:
   futures={pool.submit(fetch_candidate,item):item for item in candidates_to_check}
   for completed,future in enumerate(as_completed(futures),1):
    try: fetched.append(future.result())
@@ -797,28 +797,56 @@ def run_scan(kind):
    update_scan_progress(rid,10 if kind=="all" else 95,"Physical store directory refreshed",1,1)
   if kind in ("all","products"):
    retailer_names=list(RETAILERS)
-   for idx,retailer in enumerate(retailer_names,1):
-    phase_pct=(10+int(idx*60/len(retailer_names))) if kind=="all" else int(idx*95/len(retailer_names))
-    update_scan_progress(rid,phase_pct-1,f"Scanning {retailer} product listings",idx-1,len(retailer_names))
+   # Warm the tracker catalog once before parallel retailer scans so the
+   # external community sources are not hit repeatedly by worker threads.
+   try: restockr_product_terms()
+   except Exception as e: log.warning("Community tracker catalog warm-up failed: %s",e)
+   progress_lock=threading.Lock()
+   progress_fractions={name:0.0 for name in retailer_names}
+   def scan_one_retailer(idx,retailer):
     status_conn=conn()
     status_conn.execute("INSERT INTO retailer_scan_status(retailer,status,checked_at,product_count,detail) VALUES(?,?,?,?,?) ON CONFLICT(retailer) DO UPDATE SET status=excluded.status,checked_at=excluded.checked_at,product_count=excluded.product_count,detail=excluded.detail",(retailer,"running",now(),0,"Scan in progress"))
     status_conn.commit();status_conn.close()
+    def retailer_progress(fraction,detail):
+     bounded=max(0.0,min(0.99,float(fraction)))
+     with progress_lock:
+      progress_fractions[retailer]=max(progress_fractions[retailer],bounded)
+      overall=sum(progress_fractions.values())/max(1,len(retailer_names))
+      current=sum(1 for value in progress_fractions.values() if value>=0.999)
+     pct=10+int(60*overall) if kind=="all" else int(95*overall)
+     update_scan_progress(rid,pct,detail,current,len(retailer_names))
     try:
-     def retailer_progress(fraction,detail):
-      bounded=max(0.0,min(0.99,float(fraction)))
-      pct=10+int(60*(idx-1+bounded)/len(retailer_names)) if kind=="all" else int(95*(idx-1+bounded)/len(retailer_names))
-      update_scan_progress(rid,pct,detail,idx-1,len(retailer_names))
-     n=len(search_products(retailer,progress_callback=retailer_progress));total+=n;notes.append(f"{retailer}: {n} product pages")
-     retailer_status="successful";retailer_detail=f"Scan completed; {n} product listings (retailer + marketplace)"
+     n=len(search_products(retailer,progress_callback=retailer_progress))
+     status="successful";detail=f"Scan completed; {n} product listings (retailer + marketplace)"
+     return retailer,n,None,status,detail
     except Exception as e:
-     retailer_failures.append(retailer)
-     notes.append(f"{retailer}: FAILED — {str(e)[:100]}")
      log.exception("Product listing scan failed for %s",retailer)
-     n=0;retailer_status="unsuccessful";retailer_detail=str(e)[:500]
-    status_conn=conn()
-    status_conn.execute("UPDATE retailer_scan_status SET status=?,checked_at=?,product_count=?,detail=? WHERE retailer=?",(retailer_status,now(),n,retailer_detail,retailer))
-    status_conn.commit();status_conn.close()
-    update_scan_progress(rid,phase_pct,f"{retailer}: scan finished"+(" with errors" if retailer in retailer_failures else ""),idx,len(retailer_names))
+     return retailer,0,str(e),"unsuccessful",str(e)[:500]
+   # Three retailers at a time, with two product-page requests per retailer:
+   # at most six concurrent retailer requests across the entire scan.
+   with ThreadPoolExecutor(max_workers=3) as retailer_pool:
+    futures={retailer_pool.submit(scan_one_retailer,idx,retailer):(idx,retailer) for idx,retailer in enumerate(retailer_names,1)}
+    for future in as_completed(futures):
+     idx,retailer=futures[future]
+     try:
+      result_retailer,n,error,retailer_status,retailer_detail=future.result()
+     except Exception as e:
+      result_retailer,n,error,retailer_status,retailer_detail=retailer,0,str(e),"unsuccessful",str(e)[:500]
+     total+=n
+     if error:
+      retailer_failures.append(retailer)
+      notes.append(f"{retailer}: FAILED — {str(error)[:100]}")
+     else:
+      notes.append(f"{retailer}: {n} product listings")
+     status_conn=conn()
+     status_conn.execute("UPDATE retailer_scan_status SET status=?,checked_at=?,product_count=?,detail=? WHERE retailer=?",(retailer_status,now(),n,retailer_detail,retailer))
+     status_conn.commit();status_conn.close()
+     with progress_lock:
+      progress_fractions[retailer]=1.0
+      overall=sum(progress_fractions.values())/max(1,len(retailer_names))
+      current=sum(1 for value in progress_fractions.values() if value>=0.999)
+     pct=10+int(60*overall) if kind=="all" else int(95*overall)
+     update_scan_progress(rid,pct,f"{retailer}: scan finished"+(" with errors" if error else ""),current,len(retailer_names))
   if kind in ("all","inventory"):
    base=70 if kind=="all" else 0
    span=29 if kind=="all" else 95
