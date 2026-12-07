@@ -57,6 +57,10 @@ class RadarBranchTests(unittest.TestCase):
         self.assertFalse(ok)
         self.assertTrue(seller.startswith("Marketplace: eBay"))
 
+    def test_non_card_accessories_are_excluded(self):
+        self.assertFalse(radar.is_pokemon_tcg_title("Pokémon Totodile Gold Mirror Holo Coin - Pokémon Trading Card Game"))
+        self.assertTrue(radar.is_pokemon_tcg_title("Pokémon TCG 30th Anniversary Elite Trainer Box"))
+
     def test_marketplace_product_url_rules(self):
         self.assertTrue(radar.retailer_product_url_is_valid("eBay", "https://www.ebay.com/itm/12345"))
         self.assertFalse(radar.retailer_product_url_is_valid("eBay", "https://www.ebay.com/sch/i.html"))
