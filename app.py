@@ -82,7 +82,19 @@ def db():
         os.makedirs(folder, exist_ok=True)
     conn = sqlite3.connect(DB_PATH, timeout=30)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA busy_timeout = 30000")
+    conn.execute("PRAGMA journal_mode = WAL")
     conn.executescript(SCHEMA)
+    # Old in_stock values came from HTML text/search snippets, not a verified
+    # retailer inventory response. Downgrade them so stale false positives
+    # cannot remain visible as confirmed stock.
+    conn.execute("""
+        UPDATE products
+        SET availability='unknown', source='legacy_unverified'
+        WHERE availability='in_stock'
+          AND source NOT LIKE 'retailer_api_verified:%'
+    """)
+    conn.commit()
     return conn
 
 def clean_url(url):
@@ -150,8 +162,15 @@ def search_web(query):
     return unique
 
 def page_details(url, fallback_title="", fallback_snippet=""):
-    title, price, availability = fallback_title, None, "unknown"
-    source = "search_result"
+    """
+    Discover product metadata only. HTML and search snippets are NOT proof
+    of live inventory: phrases such as "pickup", "ship it", and "add to cart"
+    can appear in templates, recommendations, cached pages, or unavailable
+    fulfillment states. Only a retailer-specific structured inventory adapter
+    may return in_stock.
+    """
+    title, price = fallback_title, None
+    source = "product_page_unverified"
     try:
         response = requests.get(url, headers=HEADERS, timeout=15, allow_redirects=True)
         if response.status_code == 200 and "text/html" in response.headers.get("Content-Type", ""):
@@ -170,25 +189,19 @@ def page_details(url, fallback_title="", fallback_snippet=""):
                 if node and node.get("content"):
                     price = node["content"].strip()
                     break
-            body = soup.get_text(" ", strip=True).lower()
-            if re.search(r"\b(out of stock|sold out|currently unavailable|not available)\b", body):
-                availability = "out_of_stock"
-            elif re.search(r"\b(add to cart|ship it|pickup|in stock|available now)\b", body):
-                availability = "in_stock"
-            source = "product_page"
     except requests.RequestException as exc:
         log.info("Product page unavailable %s: %s", url, exc)
-    # Search snippets are supporting evidence only. Do not infer stock from a
-    # generic product listing or a search result with no explicit stock wording.
-    evidence = (fallback_snippet or "").lower()
-    if availability == "unknown":
-        if re.search(r"\b(out of stock|sold out|currently unavailable)\b", evidence):
-            availability = "out_of_stock"
-        elif re.search(r"\b(in stock|available now)\b", evidence):
-            availability = "in_stock"
-    return title or "Pokémon TCG listing", price, availability, source
+
+    # Deliberately never infer stock from HTML or search-result language.
+    # "unknown" means discovered, but not verified as purchasable.
+    return title or "Pokémon TCG listing", price, "unknown", source
 
 def save_product(retailer, item):
+    # Guard the database boundary too: only a future, explicitly implemented
+    # retailer adapter may write an in-stock result.
+    if item.get("availability") == "in_stock" and not str(item.get("source", "")).startswith("retailer_api_verified:"):
+        item["availability"] = "unknown"
+        item["source"] = "blocked_unverified_stock_claim"
     now = utcnow()
     conn = db()
     try:
