@@ -52,6 +52,13 @@ class RadarBranchTests(unittest.TestCase):
         self.assertFalse(ok)
         self.assertTrue(seller.startswith("Marketplace: eBay"))
 
+    def test_marketplace_product_url_rules(self):
+        self.assertTrue(radar.retailer_product_url_is_valid("eBay", "https://www.ebay.com/itm/12345"))
+        self.assertFalse(radar.retailer_product_url_is_valid("eBay", "https://www.ebay.com/sch/i.html"))
+        self.assertTrue(radar.retailer_product_url_is_valid("TCGplayer", "https://www.tcgplayer.com/product/12345"))
+        self.assertTrue(radar.retailer_product_url_is_valid("Whatnot", "https://www.whatnot.com/listing/12345"))
+        self.assertTrue(radar.retailer_product_url_is_valid("Mercari", "https://www.mercari.com/item/m12345"))
+
     def test_products_api_includes_both_seller_types_retailer_first(self):
         db = radar.conn()
         stamp = radar.now()
