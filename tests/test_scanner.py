@@ -31,6 +31,8 @@ class RadarBranchTests(unittest.TestCase):
         self.assertIn("Amazon", radar.RETAILERS)
         self.assertNotIn("Dollar General", radar.RETAILERS)
         self.assertNotIn("Walgreens", radar.RETAILERS)
+        self.assertEqual(set(radar.MARKETPLACES), {"eBay", "TCGplayer", "Whatnot", "Mercari"})
+        self.assertEqual(len(radar.PRODUCT_SOURCES), 14)
 
     def test_marketplace_seller_is_retained_but_not_verified(self):
         ok, seller = radar.verify_retailer_seller(
@@ -46,6 +48,9 @@ class RadarBranchTests(unittest.TestCase):
         ok, seller = radar.verify_retailer_seller("Walmart", "<html><title>Pokemon TCG ETB</title></html>")
         self.assertFalse(ok)
         self.assertEqual(seller, "Seller not identified")
+        ok, seller = radar.verify_retailer_seller("eBay", "<html>listing</html>")
+        self.assertFalse(ok)
+        self.assertTrue(seller.startswith("Marketplace: eBay"))
 
     def test_products_api_includes_both_seller_types_retailer_first(self):
         db = radar.conn()
@@ -53,6 +58,7 @@ class RadarBranchTests(unittest.TestCase):
         rows = [
             ("Walmart", "Marketplace Pokemon TCG ETB", "https://www.walmart.com/ip/marketplace/1", 0, "Marketplace Seller"),
             ("Walmart", "Retailer Pokemon TCG ETB", "https://www.walmart.com/ip/2", 1, "Walmart"),
+            ("eBay", "Marketplace Pokemon TCG ETB", "https://www.ebay.com/itm/3", 0, "Marketplace: eBay · Seller")
         ]
         for retailer, title, url, verified, seller in rows:
             db.execute(
@@ -65,10 +71,11 @@ class RadarBranchTests(unittest.TestCase):
         db.commit()
         db.close()
         products = radar.app.test_client().get("/api/products").get_json()["products"]
-        self.assertEqual(len(products), 2)
+        self.assertEqual(len(products), 3)
         self.assertEqual(products[0]["seller_name"], "Walmart")
         self.assertEqual(products[1]["seller_name"], "Marketplace Seller")
         self.assertEqual(products[1]["seller_verified"], 0)
+        self.assertEqual(products[2]["retailer"], "eBay")
 
     def test_catalog_discovery_stops_at_ten_pages(self):
         calls = []
@@ -109,7 +116,7 @@ class RadarBranchTests(unittest.TestCase):
         db = radar.conn()
         rows = db.execute("SELECT retailer,status FROM retailer_scan_status").fetchall()
         db.close()
-        self.assertEqual(len(rows), 10)
+        self.assertEqual(len(rows), 14)
         self.assertTrue(all(row["status"] == "successful" for row in rows))
 
 
