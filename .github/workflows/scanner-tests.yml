@@ -20,3 +20,5 @@ jobs:
         run: python -m py_compile app.py
       - name: Run scanner regression tests
         run: python -m unittest discover -s tests -v
+      - name: Smoke-check public marketplace catalogs
+        run: python tests/smoke_marketplaces.py
