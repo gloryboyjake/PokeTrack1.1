@@ -101,6 +101,12 @@ class RadarBranchTests(unittest.TestCase):
         self.assertEqual(products[1]["seller_verified"], 0)
         self.assertEqual(len(products), 2)
 
+    def test_unreachable_catalog_is_not_reported_as_successful_zero(self):
+        with patch.object(radar, "restockr_product_terms", return_value=[]), \
+             patch.object(radar, "retailer_get", side_effect=RuntimeError("HTTP 403 Forbidden")):
+            with self.assertRaisesRegex(RuntimeError, "catalog request failed"):
+                radar.search_products("Barnes & Noble")
+
     def test_catalog_discovery_stops_at_ten_pages(self):
         calls = []
         def fake_get(url, **kwargs):
