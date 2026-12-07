@@ -936,7 +936,9 @@ def api_inventory():
 def api_products():
  # Include retailer-sold and marketplace-sold offers; retailer offers sort first.
  allowed=tuple(PRODUCT_SOURCES);marks=",".join("?" for _ in allowed)
- c=conn();rows=[dict(x) for x in c.execute(f"SELECT * FROM products WHERE retailer IN ({marks}) ORDER BY CASE WHEN seller_verified=1 THEN 0 WHEN retailer IN ({",".join("?" for _ in MARKETPLACES)}) THEN 2 ELSE 1 END,popularity_score DESC,last_seen DESC LIMIT 2000",allowed+tuple(MARKETPLACES))];c.close();return jsonify(products=rows)
+ market_marks=",".join("?" for _ in MARKETPLACES)
+ query=f"SELECT * FROM products WHERE retailer IN ({marks}) ORDER BY CASE WHEN seller_verified=1 THEN 0 WHEN retailer IN ({market_marks}) THEN 2 ELSE 1 END,popularity_score DESC,last_seen DESC LIMIT 2000"
+ c=conn();rows=[dict(x) for x in c.execute(query,allowed+tuple(MARKETPLACES))];c.close();return jsonify(products=rows)
 @app.get("/api/history")
 def api_history():
  c=conn();rows=[dict(x) for x in c.execute("SELECT * FROM poketrack_scan_runs ORDER BY id DESC LIMIT 100")];c.close();return jsonify(runs=rows)
