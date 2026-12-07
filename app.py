@@ -1,6 +1,6 @@
 import os, re, json, math, time, sqlite3, logging, threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from urllib.parse import urlparse, urlunparse, parse_qs, unquote
 import requests
 try:
@@ -434,6 +434,7 @@ def search_products(retailer, progress_callback=None):
  catalog=direct_catalog_url(retailer)
  domain=RETAILERS[retailer][0]
  found={}
+ catalog_pages_read=0
  # Community tracker catalogs are retained; product names enrich ranking.
  # Retailer pages remain authoritative for seller, price, and availability.
  try:
@@ -461,6 +462,7 @@ def search_products(retailer, progress_callback=None):
     page_url=page_urls.pop(0)
     if page_url in seen_pages: continue
     seen_pages.add(page_url)
+    catalog_pages_read+=1
     if progress_callback: progress_callback(0.02+0.18*len(seen_pages)/max_catalog_pages,f"{retailer}: reading catalog page {len(seen_pages)}/{max_catalog_pages}")
     r=retailer_get(page_url,headers=HEADERS,timeout=12)
     r.raise_for_status()
@@ -507,7 +509,7 @@ def search_products(retailer, progress_callback=None):
  # Its rendered-page fallback follows the same ten-page ceiling.
  if retailer=="Target" and len(found)<20:
   from urllib.parse import urlsplit,urlunsplit,parse_qsl,urlencode
-  for page_no in range(10):
+  for page_no in range(catalog_pages_read,10):
    parts=urlsplit(catalog); params=dict(parse_qsl(parts.query))
    params["Nao"]=str(page_no*24)
    target_page=urlunsplit((parts.scheme,parts.netloc,parts.path,urlencode(params),parts.fragment))
@@ -532,8 +534,7 @@ def search_products(retailer, progress_callback=None):
  # Prioritize the requested six product groups, then community-tracked products.
  products=[]; c=conn()
  priority_groups=[
-  ("30th anniversary","30th celebration"),
-  ("delta reign",),
+  ("30th anniversary","30th celebration","delta reign"),
   ("prismatic evolutions","prismatic"),
   ("ascended heroes","ascended hero"),
   ("mega evolution",),
@@ -547,12 +548,26 @@ def search_products(retailer, progress_callback=None):
   return len(priority_groups)+1
  candidate_limit=50
  candidates=sorted(found.items(),key=lambda item:(priority_rank(item),item[1].lower()))[:candidate_limit]
+ # Reuse recent product-page results for twenty minutes. With the scheduled
+ # fifteen-minute cadence, this avoids fetching identical product pages twice.
+ candidates_to_check=[]
+ for item in candidates:
+  cached=c.execute("SELECT * FROM products WHERE url=?",(item[0],)).fetchone()
+  if cached and cached["last_checked"]:
+   try:
+    checked_at=datetime.fromisoformat(cached["last_checked"])
+    if checked_at.tzinfo is None: checked_at=checked_at.replace(tzinfo=timezone.utc)
+    if (datetime.now(timezone.utc)-checked_at).total_seconds()<1200:
+     products.append(dict(cached))
+     continue
+   except (TypeError,ValueError): pass
+  candidates_to_check.append(item)
  def fetch_candidate(item):
   u,title=item
   try:
    page=retailer_get(u,headers=HEADERS,timeout=12)
    if (retailer=="Target" and ((not page.ok) or re.search(r"robot or human|captcha|verify you are human|access denied|unusual traffic",page.text[:30000],re.I))):
-    rendered=jina_read_url(u,timeout=20)
+    rendered=jina_read_url(u,timeout=12)
     if rendered and rendered.ok:
      log.info("Target product page retrieved through rendered-page fallback: %s",u)
      return item,rendered
@@ -564,14 +579,14 @@ def search_products(retailer, progress_callback=None):
    log.debug("Retailer product fetch failed for %s: %s",u,e)
    return item,None
  fetched=[]
- if progress_callback: progress_callback(0.35,f"{retailer}: found {len(candidates)} product pages; checking availability")
+ if progress_callback: progress_callback(0.35,f"{retailer}: found {len(candidates)} product pages; checking {len(candidates_to_check)} not recently checked")
  with ThreadPoolExecutor(max_workers=4) as pool:
-  futures={pool.submit(fetch_candidate,item):item for item in candidates}
+  futures={pool.submit(fetch_candidate,item):item for item in candidates_to_check}
   for completed,future in enumerate(as_completed(futures),1):
    try: fetched.append(future.result())
    except Exception: fetched.append((futures[future],None))
-   if progress_callback: progress_callback(0.35+0.55*completed/max(1,len(candidates)),f"{retailer}: checked {completed} of {len(candidates)} product pages")
- log.info("%s: checking %s retailer product pages from %s discovered candidates",retailer,len(candidates),len(found))
+   if progress_callback: progress_callback(0.35+0.55*completed/max(1,len(candidates_to_check)),f"{retailer}: checked {completed} of {len(candidates_to_check)} product pages")
+ log.info("%s: checking %s retailer product pages from %s discovered candidates; %s reused from cache",retailer,len(candidates_to_check),len(found),len(candidates)-len(candidates_to_check))
  for (candidate_index,((u,title),page)) in enumerate(fetched,1):
   try:
    if page is None:
