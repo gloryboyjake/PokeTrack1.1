@@ -159,10 +159,10 @@ def browser_get(url, timeout=25, store=None):
     except Exception: pass
 
 RETAILERS={
- "Target":["target.com"],"Walmart":["walmart.com"],"Best Buy":["bestbuy.com"],
-"Barnes & Noble":["barnesandnoble.com"],"Costco":["costco.com"],
- "Sam's Club":["samsclub.com"],"Walgreens":["walgreens.com"],"Dollar General":["dollargeneral.com"],
- "Hobby Lobby":["hobbylobby.com"],"Books-A-Million":["booksamillion.com"],"Gabe's":["gabesstores.com"]
+ "Walmart":["walmart.com"],"Target":["target.com"],"Best Buy":["bestbuy.com"],
+ "Barnes & Noble":["barnesandnoble.com"],"Costco":["costco.com"],"Sam's Club":["samsclub.com"],
+ "Books-A-Million":["booksamillion.com"],"Hobby Lobby":["hobbylobby.com"],"Gabe's":["gabesstores.com"],
+ "Amazon":["amazon.com"]
 }
 SCHEMA="""
 CREATE TABLE IF NOT EXISTS stores(id INTEGER PRIMARY KEY, retailer TEXT NOT NULL, name TEXT NOT NULL, address TEXT,
@@ -243,6 +243,7 @@ def discover_stores():
  # Remove obsolete Overpass-sourced map entries; preserve all product and scan history.
  c.execute("DELETE FROM stores WHERE source='OpenStreetMap'")
  for retailer,name,street,city,state,postcode,source_url in branches:
+  if retailer not in RETAILERS: continue
   try:
    if postcode not in cache:
     zr=requests.get('https://api.zippopotam.us/us/'+postcode,headers=HEADERS,timeout=15)
@@ -314,8 +315,7 @@ def verify_retailer_seller(retailer, page_text):
 def popularity_for(title, page_text, tracker_terms=None):
  t=(title or "").lower(); body=(page_text or "").lower(); score=0; reason=[]
  priorities=[
-  (60,("30th anniversary","30th celebration")),
-  (58,("delta reign",)),
+  (60,("30th anniversary","30th celebration","delta reign")),
   (45,("prismatic evolutions","prismatic")),
   (42,("ascended heroes","ascended hero")),
   (38,("mega evolution",)),
@@ -702,7 +702,8 @@ def inventory_status_from_product_page(page_text):
  return "unknown",None,"count unavailable"
 def scan_store_inventory(progress_callback=None):
  c=conn()
- stores=[dict(x) for x in c.execute("SELECT * FROM stores ORDER BY retailer,distance")]
+ allowed=tuple(RETAILERS); marks=",".join("?" for _ in allowed)
+ stores=[dict(x) for x in c.execute(f"SELECT * FROM stores WHERE retailer IN ({marks}) ORDER BY retailer,distance",allowed)]
  products=[dict(x) for x in c.execute("SELECT * FROM products WHERE seller_verified=1 ORDER BY popularity_score DESC,last_seen DESC LIMIT 30")]
  checked=0; confirmed=0; unknown=0; errors=0; unsupported=0
  target_stores=[x for x in stores if x["retailer"]=="Target"]
@@ -897,18 +898,23 @@ def health():
  except Exception as e:return jsonify(ok=False,error=str(e)),500
 @app.get("/api/stores")
 def api_stores():
- c=conn();rows=[dict(x) for x in c.execute("""SELECT s.*,COALESCE(SUM(CASE WHEN i.status='in_stock' THEN 1 ELSE 0 END),0) AS in_stock_products,COUNT(i.product_url) AS branch_product_results,(SELECT COUNT(*) FROM products p WHERE p.retailer=s.retailer AND p.seller_verified=1 AND p.availability='in_stock') AS online_in_stock_products,(SELECT COUNT(*) FROM products p WHERE p.retailer=s.retailer AND p.seller_verified=1) AS online_listings,MAX(i.checked_at) AS inventory_checked_at,MAX(k.status) AS inventory_check_status,MAX(k.checked_at) AS inventory_check_time FROM stores s LEFT JOIN store_inventory i ON i.store_id=s.id LEFT JOIN store_inventory_checks k ON k.store_id=s.id GROUP BY s.id ORDER BY s.distance,s.retailer""")];c.close();return jsonify(stores=rows)
+ allowed=tuple(RETAILERS);marks=",".join("?" for _ in allowed)
+ query=f"""SELECT s.*,COALESCE(SUM(CASE WHEN i.status='in_stock' THEN 1 ELSE 0 END),0) AS in_stock_products,COUNT(i.product_url) AS branch_product_results,(SELECT COUNT(*) FROM products p WHERE p.retailer=s.retailer AND p.seller_verified=1 AND p.availability='in_stock') AS online_in_stock_products,(SELECT COUNT(*) FROM products p WHERE p.retailer=s.retailer AND p.seller_verified=1) AS online_listings,MAX(i.checked_at) AS inventory_checked_at,MAX(k.status) AS inventory_check_status,MAX(k.checked_at) AS inventory_check_time FROM stores s LEFT JOIN store_inventory i ON i.store_id=s.id LEFT JOIN store_inventory_checks k ON k.store_id=s.id WHERE s.retailer IN ({marks}) GROUP BY s.id ORDER BY s.distance,s.retailer"""
+ c=conn();rows=[dict(x) for x in c.execute(query,allowed)];c.close();return jsonify(stores=rows)
 @app.get("/api/retailer-scan-status")
 def api_retailer_scan_status():
- c=conn();rows=[dict(x) for x in c.execute("SELECT retailer,status,checked_at,product_count,detail FROM retailer_scan_status ORDER BY retailer")];c.close();return jsonify(retailers=rows)
+ allowed=tuple(RETAILERS);marks=",".join("?" for _ in allowed)
+ c=conn();rows=[dict(x) for x in c.execute(f"SELECT retailer,status,checked_at,product_count,detail FROM retailer_scan_status WHERE retailer IN ({marks}) ORDER BY retailer",allowed)];c.close();return jsonify(retailers=rows)
 
 @app.get("/api/inventory")
 def api_inventory():
- c=conn();rows=[dict(x) for x in c.execute("""SELECT i.*,s.name AS store_name,s.retailer,s.address,s.city,s.state FROM store_inventory i JOIN stores s ON s.id=i.store_id ORDER BY s.distance,s.retailer,s.name,i.product_title""")];c.close();return jsonify(inventory=rows)
+ allowed=tuple(RETAILERS);marks=",".join("?" for _ in allowed)
+ c=conn();rows=[dict(x) for x in c.execute(f"""SELECT i.*,s.name AS store_name,s.retailer,s.address,s.city,s.state FROM store_inventory i JOIN stores s ON s.id=i.store_id WHERE s.retailer IN ({marks}) ORDER BY s.distance,s.retailer,s.name,i.product_title""",allowed)];c.close();return jsonify(inventory=rows)
 @app.get("/api/products")
 def api_products():
  # Include retailer-sold and marketplace-sold offers; retailer offers sort first.
- c=conn();rows=[dict(x) for x in c.execute("SELECT * FROM products ORDER BY seller_verified DESC,popularity_score DESC,last_seen DESC LIMIT 2000")];c.close();return jsonify(products=rows)
+ allowed=tuple(RETAILERS);marks=",".join("?" for _ in allowed)
+ c=conn();rows=[dict(x) for x in c.execute(f"SELECT * FROM products WHERE retailer IN ({marks}) ORDER BY seller_verified DESC,popularity_score DESC,last_seen DESC LIMIT 2000",allowed)];c.close();return jsonify(products=rows)
 @app.get("/api/history")
 def api_history():
  c=conn();rows=[dict(x) for x in c.execute("SELECT * FROM poketrack_scan_runs ORDER BY id DESC LIMIT 100")];c.close();return jsonify(runs=rows)
