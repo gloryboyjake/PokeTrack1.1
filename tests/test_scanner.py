@@ -54,6 +54,22 @@ class RadarBranchTests(unittest.TestCase):
         self.assertFalse(ok)
         self.assertEqual(seller, "Seller not identified")
 
+    def test_branch_stock_classifier_requires_explicit_store_availability(self):
+        self.assertEqual(radar.branch_stock_status("Only 3 left in stock")[:2], ("in_stock", 3))
+        self.assertEqual(radar.branch_stock_status("Sold out")[:2], ("out_of_stock", None))
+        self.assertEqual(radar.branch_stock_status("Shipping available")[:2], ("unknown", None))
+
+    def test_product_page_branch_stock_classifier_ignores_delivery_only(self):
+        self.assertEqual(radar.inventory_status_from_product_page("Available for pickup at this store")[:2], ("in_stock", None))
+        self.assertEqual(radar.inventory_status_from_product_page("Not available at this store")[:2], ("out_of_stock", None))
+        self.assertEqual(radar.inventory_status_from_product_page("Add to cart for delivery")[:2], ("unknown", None))
+
+    def test_branch_matching_requires_exact_location_evidence(self):
+        store = {"postcode": "22601", "city": "Winchester", "name": "Example Store", "address": "123 Main St"}
+        self.assertTrue(radar.branch_matches_page(store, "Pickup available in Winchester VA 22601"))
+        self.assertTrue(radar.branch_matches_page(store, "Example Store"))
+        self.assertFalse(radar.branch_matches_page(store, "Pickup available in Fairfax VA 22030"))
+
     def test_non_card_accessories_are_excluded(self):
         self.assertFalse(radar.is_pokemon_tcg_title("Pokémon Totodile Gold Mirror Holo Coin - Pokémon Trading Card Game"))
         self.assertTrue(radar.is_pokemon_tcg_title("Pokémon TCG 30th Anniversary Elite Trainer Box"))
