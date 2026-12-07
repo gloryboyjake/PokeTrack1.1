@@ -231,6 +231,7 @@ def save_product(retailer, item):
               price=COALESCE(excluded.price, products.price),
               availability=excluded.availability,
               source=excluded.source,
+              evidence=excluded.evidence,
               last_seen=excluded.last_seen,
               last_checked=excluded.last_checked""",
             (retailer, item["title"], item["url"], item.get("price"),
