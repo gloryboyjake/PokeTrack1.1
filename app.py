@@ -323,8 +323,9 @@ def verify_retailer_seller(retailer, page_text):
  sellers=[re.sub(r"\s+"," ",x).strip(" .,:;") for x in sellers]
  expected=aliases.get(retailer,(retailer.lower(),))
  if sellers:
-  for name in sellers:
-   if any(alias in name.lower() for alias in expected): return True,retailer
+  # Treat the first/featured seller as the offer seller; a secondary retailer
+  # offer elsewhere on the page must not verify a third-party featured offer.
+  if any(alias in sellers[0].lower() for alias in expected): return True,retailer
   return False,sellers[0]
  if re.search(r"more options from marketplace sellers|marketplace only|third.party seller|sold by a third party",text):
   return False,"Third-party marketplace seller"
