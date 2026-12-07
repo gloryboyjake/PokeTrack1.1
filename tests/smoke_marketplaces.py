@@ -32,7 +32,7 @@ def main():
                 rendered = radar.jina_read_url(url, timeout=15)
                 if rendered and rendered.ok:
                     import re
-                    for match in re.finditer(r'\\[([^\\]\\n]{3,250})\\]\\((https?://[^)\\s]+)\\)', rendered.text or ""):
+                    for match in re.finditer(r'\[([^\]\n]{3,250})\]\((https?://[^)\s]+)\)', rendered.text or ""):
                         title = match.group(1).strip()
                         candidate = match.group(2).rstrip(".,")
                         if (radar.is_pokemon_tcg_title(title)
