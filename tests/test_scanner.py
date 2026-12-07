@@ -166,7 +166,7 @@ class RadarBranchTests(unittest.TestCase):
         self.assertTrue(any("costco.com/p/-/" in u for u in radar.SEED_PRODUCT_URLS["Costco"]))
         self.assertTrue(any("samsclub.com/ip/" in u for u in radar.SEED_PRODUCT_URLS["Sam's Club"]))
         self.assertTrue(any("booksamillion.com/p/" in u for u in radar.SEED_PRODUCT_URLS["Books-A-Million"]))
-        self.assertTrue(any("/product/" in u and "6685559" in u for u in radar.SEED_PRODUCT_URLS["Best Buy"]))
+        self.assertTrue(any("JJG2TL8QYX/sku/6689677" in u for u in radar.SEED_PRODUCT_URLS["Best Buy"]))
         self.assertIsNone(radar.direct_catalog_url("Amazon"))
         self.assertIsNone(radar.direct_catalog_url("Gabe's"))
 
