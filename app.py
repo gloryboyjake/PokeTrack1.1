@@ -309,16 +309,17 @@ def is_pokemon_tcg_title(title):
  if re.search(r'figure|plush|costume|apparel|backpack|toy car|lunch box',title): return False
  return bool(re.search(r'trading card|tcg|booster|elite trainer|etb|collection box|blister|tin|deck|card pack|card game',title))
 def verify_retailer_seller(retailer, page_text):
- text=(page_text or "").lower()
+ raw_text=page_text or ""
+ text=raw_text.lower()
  if retailer in MARKETPLACES:
-  sellers=re.findall(r'"seller"\s*:\s*\{[^{}]*?"name"\s*:\s*"([^"]+)"',text,re.I)
-  sellers+=re.findall(r'(?:seller|seller name)\s*:?\s*([a-z0-9_.-]{3,40})',text,re.I)
+  sellers=re.findall(r'"seller"\s*:\s*\{[^{}]*?"name"\s*:\s*"([^"]+)"',raw_text,re.I)
+  sellers+=re.findall(r'(?:seller|seller name)\s*:?\s*([a-z0-9_.-]{3,40})',raw_text,re.I)
   seller=re.sub(r"\s+"," ",sellers[0]).strip(" .,:;") if sellers else "Seller not identified"
   return False,f"Marketplace: {retailer} · {seller}"
  aliases={"Target":("target",),"Walmart":("walmart",),"Best Buy":("best buy","bestbuy")}
- sellers=re.findall(r'"seller"\s*:\s*\{[^{}]*?"name"\s*:\s*"([^"]+)"',text,re.I)
- sellers+=re.findall(r'sold\s*(?:and|&)\s*shipped\s*by\s+([a-z0-9 .&-]{2,60})',text,re.I)
- sellers+=re.findall(r'sold by\s+([a-z0-9 .&-]{2,60})',text,re.I)
+ sellers=re.findall(r'"seller"\s*:\s*\{[^{}]*?"name"\s*:\s*"([^"]+)"',raw_text,re.I)
+ sellers+=re.findall(r'sold\s*(?:and|&)\s*shipped\s*by\s+([a-z0-9 .&-]{2,60})',raw_text,re.I)
+ sellers+=re.findall(r'sold by\s+([a-z0-9 .&-]{2,60})',raw_text,re.I)
  sellers=[re.sub(r"\s+"," ",x).strip(" .,:;") for x in sellers]
  expected=aliases.get(retailer,(retailer.lower(),))
  if sellers:
