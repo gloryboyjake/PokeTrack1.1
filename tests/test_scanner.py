@@ -45,6 +45,11 @@ class RadarBranchTests(unittest.TestCase):
         )
         self.assertTrue(ok)
         self.assertEqual(seller, "Walmart")
+        ok, seller = radar.verify_retailer_seller(
+            "Walmart", '{"seller":{"name":"Marketplace Seller"},"alternateSeller":{"name":"Walmart.com"}}'
+        )
+        self.assertFalse(ok)
+        self.assertEqual(seller, "Marketplace Seller")
         ok, seller = radar.verify_retailer_seller("Walmart", "<html><title>Pokemon TCG ETB</title></html>")
         self.assertFalse(ok)
         self.assertEqual(seller, "Seller not identified")
