@@ -491,8 +491,9 @@ def search_products(retailer, progress_callback=None):
  found={}
  if retailer=="Best Buy":
   for sku,title in BESTBUY_SKU_WATCHLIST.items():
-   # Best Buy resolves its public SKU-only product route without an API key.
-   found[f"https://www.bestbuy.com/product/-/{sku}"]=title
+   # Best Buy product pages resolve from a human-readable slug plus the exact SKU.
+   slug=re.sub(r"[^a-z0-9]+","-",title.lower().replace("pokémon","pokemon")).strip("-")
+   found[f"https://www.bestbuy.com/product/{slug}/{sku}"]=title
   for sku,(title,url) in BESTBUY_MARKETPLACE_SKU_URLS.items():
    found[url]=title
  def add_candidate(raw_url,title):
@@ -654,8 +655,8 @@ def search_products(retailer, progress_callback=None):
      raw=unquote(raw.replace("&amp;","&"))
      if "bing.com/ck/a" in raw:
       try:
-       from urllib.parse import urlparse,parse_qs
-       params=parse_qs(urlparse(raw).query)
+       from urllib.parse import urlparse as local_urlparse,parse_qs as local_parse_qs
+       params=local_parse_qs(local_urlparse(raw).query)
        encoded=params.get("u",[""])[0]
        if encoded.startswith("a1"):
         import base64
