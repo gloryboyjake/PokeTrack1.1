@@ -281,20 +281,14 @@ def direct_catalog_url(retailer):
  urls={
   "Target":"https://www.target.com/c/trading-card-games-cards-toys/pokemon/-/N-d4gjqZ569t0",
   "Walmart":"https://www.walmart.com/cp/pokemon/3580439",
-  "Walgreens":"https://www.walgreens.com/q/all-pokemon-cards",
   "Best Buy":"https://www.bestbuy.com/site/pokemon/pokemon-trading-cards/pcmcat1741200145801.c",
   "Barnes & Noble":"https://www.barnesandnoble.com/s/pokemon",
   "Costco":"https://www.costco.com/CatalogSearch?keyword=pokemon",
   "Sam's Club":"https://www.samsclub.com/browse/Pokemon/16860219",
-  "Dollar General":"https://www.dollargeneral.com/c/toys?page=4",
   "Hobby Lobby":"https://www.hobbylobby.com/search/?q=pokemon",
   "Books-A-Million":"https://www.booksamillion.com/search?query=pokemon",
   "Gabe's":"https://www.gabesstores.com/",
   "Amazon":"https://www.amazon.com/s?k=pokemon+trading+cards",
-  "eBay":"https://www.ebay.com/sch/i.html?_nkw=pokemon+trading+cards+elite+trainer+box&LH_BIN=1",
-  "TCGplayer":"https://www.tcgplayer.com/search/pokemon/product?productLineName=pokemon&q=Pokemon%20TCG%20Elite%20Trainer%20Box&view=grid",
-  "Whatnot":"https://www.whatnot.com/search?query=pokemon%20trading%20cards",
-  "Mercari":"https://www.mercari.com/search/?keyword=pokemon%20trading%20cards"
  }
  return urls.get(retailer)
 def is_pokemon_tcg_title(title):
@@ -315,9 +309,9 @@ def verify_retailer_seller(retailer, page_text):
   # Treat the first/featured seller as the offer seller; a secondary retailer
   # offer elsewhere on the page must not verify a third-party featured offer.
   if any(alias in sellers[0].lower() for alias in expected): return True,retailer
-  return False,sellers[0]
+  return False,"Third-party seller: "+sellers[0]
  if re.search(r"more options from marketplace sellers|marketplace only|third.party seller|sold by a third party",text):
-  return False,"Third-party marketplace seller"
+  return False,"Third-party seller"
  # Missing seller metadata is not proof that the retailer itself is the seller.
  return False,"Seller not identified"
 
