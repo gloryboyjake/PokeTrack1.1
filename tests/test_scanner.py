@@ -108,6 +108,22 @@ class RadarBranchTests(unittest.TestCase):
             radar.search_products("Barnes & Noble")
         self.assertEqual(len(calls), 10)
 
+    def test_source_fails_when_all_candidate_product_pages_are_unparseable(self):
+        calls = 0
+        def fake_get(url, **kwargs):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                html = '<a href="https://www.tcgplayer.com/product/12345">Pokemon TCG Elite Trainer Box</a>'
+            else:
+                html = "<html><head><title>TCGplayer</title></head><body>Access denied</body></html>"
+            return SimpleNamespace(ok=True, status_code=200, url=url, text=html,
+                                   raise_for_status=lambda: None)
+        with patch.object(radar, "restockr_product_terms", return_value=[]), \
+             patch.object(radar, "retailer_get", side_effect=fake_get):
+            with self.assertRaisesRegex(RuntimeError, "none yielded a parseable"):
+                radar.search_products("TCGplayer")
+
     def test_marketplace_uses_rendered_fallback_when_direct_catalog_is_blocked(self):
         def fake_get(url, **kwargs):
             if "/sch/" in url:
