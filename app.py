@@ -439,6 +439,7 @@ def search_products(retailer, progress_callback=None):
  domain=PRODUCT_SOURCES[retailer][0]
  found={}
  catalog_pages_read=0
+ catalog_error=None
  # Community tracker catalogs are retained; product names enrich ranking.
  # Retailer pages remain authoritative for seller, price, and availability.
  try:
@@ -506,7 +507,8 @@ def search_products(retailer, progress_callback=None):
      data=json.loads(node.string or node.get_text())
      walk_catalog_json(data)
     except Exception: pass
-  except requests.RequestException as e:
+  except Exception as e:
+   catalog_error=e
    log.warning("Direct retailer catalog unavailable for %s: %s",retailer,e)
 
  # Target can return an incomplete category page to ordinary HTTP clients.
@@ -531,6 +533,9 @@ def search_products(retailer, progress_callback=None):
     if len(found)>before: page_added+=1
    log.info("Target rendered catalog page %s: %s product URLs collected (%s total)",page_no+1,page_added,len(found))
    if page_no>=3 and page_added==0: break
+
+ if catalog_error and not found:
+  raise RuntimeError(f"{retailer} catalog request failed and no product URLs were discovered: {catalog_error}")
 
  # Skip sitemap crawling and search-engine RSS. Retailer catalog pages plus
  # curated product seeds provide bounded product discovery.
