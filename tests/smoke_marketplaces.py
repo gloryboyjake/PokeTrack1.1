@@ -1,7 +1,10 @@
 import os
+import sys
+from pathlib import Path
 from bs4 import BeautifulSoup
 from urllib.parse import urljoin
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 os.environ.setdefault("DB_PATH", "/tmp/poketrack-marketplace-smoke.db")
 os.environ.setdefault("START_ZIP", "22601")
 os.environ.setdefault("RADIUS_MILES", "80")
