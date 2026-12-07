@@ -5,6 +5,14 @@ checks; blocked retailers are reported as blocked, not as test failures.
 """
 import json
 import sys
+from pathlib import Path
+
+# Python puts tests/ at sys.path[0] when this file is run by path. Add the
+# repository root so the sibling playwright_scanner.py can be imported.
+REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
+if str(REPOSITORY_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPOSITORY_ROOT))
+
 from playwright_scanner import RETAILERS, scan_retailer
 
 failures = []
