@@ -645,6 +645,10 @@ def search_products(retailer, progress_callback=None):
   keep_urls.extend(url for _,url in BESTBUY_MARKETPLACE_SKU_URLS.values())
   placeholders=",".join("?" for _ in keep_urls)
   c.execute(f"DELETE FROM products WHERE retailer=? AND url NOT IN ({placeholders})",("Best Buy",*keep_urls))
+  # Commit the pruning before network requests and progress updates. Leaving this
+  # DELETE transaction open held SQLite's single writer lock while the scan's
+  # progress callback opened a second connection, causing "database is locked".
+  c.commit()
  priority=("30th","delta-reign","ascended-heroes","chaos-rising","pitch-black","prismatic","mega-evolution","151","charizard","booster-bundle","elite-trainer")
  candidate_limit=(len(BESTBUY_SKU_WATCHLIST)+len(BESTBUY_MARKETPLACE_SKU_URLS)) if retailer=="Best Buy" else (500 if retailer=="Target" else 150)
  candidates=sorted(found.items(),key=lambda item:(0 if any(term in (item[0]+" "+item[1]).lower() for term in priority) else 1))[:candidate_limit]
