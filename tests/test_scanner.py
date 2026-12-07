@@ -104,6 +104,28 @@ class RadarBranchTests(unittest.TestCase):
             radar.search_products("Barnes & Noble")
         self.assertEqual(len(calls), 10)
 
+    def test_marketplace_uses_rendered_fallback_when_direct_catalog_is_blocked(self):
+        def fake_get(url, **kwargs):
+            if "/sch/" in url:
+                raise radar.requests.HTTPError("403 blocked")
+            return SimpleNamespace(
+                ok=True, status_code=200, url=url,
+                text="<html><head><title>Pokemon TCG Elite Trainer Box</title></head><body>Pokemon TCG Elite Trainer Box</body></html>",
+                raise_for_status=lambda: None
+            )
+        rendered = SimpleNamespace(
+            ok=True,
+            text="[Pokemon TCG Elite Trainer Box](https://www.ebay.com/itm/12345)"
+        )
+        with patch.object(radar, "restockr_product_terms", return_value=[]), \\
+             patch.object(radar, "retailer_get", side_effect=fake_get), \\
+             patch.object(radar, "jina_read_url", return_value=rendered) as fallback:
+            products = radar.search_products("eBay")
+        fallback.assert_called_once()
+        self.assertEqual(len(products), 1)
+        self.assertEqual(products[0]["url"], "https://www.ebay.com/itm/12345")
+        self.assertEqual(products[0]["seller"], "Marketplace: eBay · Seller not identified")
+
     def test_scan_runs_retailers_in_parallel_and_records_each_result(self):
         lock = threading.Lock()
         active = 0
