@@ -46,15 +46,23 @@ def main():
     print("=== ONE-BRANCH LIVE TARGET INVENTORY SMOKE ===", flush=True)
     db = radar.conn()
     target_store = db.execute("SELECT * FROM stores WHERE retailer='Target' ORDER BY distance LIMIT 1").fetchone()
-    target_product = db.execute("SELECT * FROM products WHERE retailer='Target' AND seller_verified=1 ORDER BY popularity_score DESC LIMIT 1").fetchone()
+    target_product = db.execute("SELECT * FROM products WHERE retailer='Target' ORDER BY popularity_score DESC LIMIT 1").fetchone()
     if target_store and target_product:
         db.execute("DELETE FROM stores WHERE id<>?", (target_store["id"],))
         db.execute("DELETE FROM products WHERE url<>?", (target_product["url"],))
+        # Disposable QA fixture: mark this candidate eligible only to exercise the branch browser path.
+        db.execute("UPDATE products SET seller_verified=1 WHERE url=?", (target_product["url"],))
         db.commit()
         db.close()
-        print(f"Checking one Target branch: {target_store['name']} ({target_store['postcode']}) with one verified retailer offer: {target_product['title'][:100]}", flush=True)
+        print(f"Checking one Target branch: {target_store['name']} ({target_store['postcode']}) with one disposable QA candidate: {target_product['title'][:100]}", flush=True)
         branch_result = radar.scan_store_inventory()
         print(f"Target branch inventory smoke result: {branch_result}", flush=True)
+        db = radar.conn()
+        branch_check = db.execute("SELECT status,detail FROM store_inventory_checks WHERE store_id=?", (target_store["id"],)).fetchone()
+        db.close()
+        if not branch_check:
+            raise AssertionError("Target branch browser scan did not write a branch check result")
+        print(f"Target branch browser check: {branch_check['status']} | {branch_check['detail']}", flush=True)
     else:
         db.close()
         print("SKIPPED live browser branch check: live scan did not produce both a Target branch and a verified Target product offer.", flush=True)
