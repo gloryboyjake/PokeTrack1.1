@@ -161,8 +161,7 @@ class RadarBranchTests(unittest.TestCase):
         self.assertIsNone(radar.direct_catalog_url("Gabe's"))
 
     def test_retailer_without_public_catalog_or_verified_seed_fails_clearly(self):
-        with patch.object(radar, "direct_catalog_url", return_value=None), \\
-             patch.object(radar, "restockr_product_terms", return_value=[]):
+        with patch.object(radar, "direct_catalog_url", return_value=None), patch.object(radar, "restockr_product_terms", return_value=[]):
             with self.assertRaisesRegex(RuntimeError, "no supported public"):
                 radar.search_products("Gabe's")
 
