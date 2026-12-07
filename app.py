@@ -311,9 +311,9 @@ def is_pokemon_tcg_title(title):
 def verify_retailer_seller(retailer, page_text):
  text=(page_text or "").lower()
  if retailer in MARKETPLACES:
-  sellers=re.findall(r'"seller"\\s*:\\s*\\{[^{}]*?"name"\\s*:\\s*"([^"]+)"',text,re.I)
-  sellers+=re.findall(r'(?:seller|seller name)\\s*:?\\s*([a-z0-9_.-]{3,40})',text,re.I)
-  seller=re.sub(r"\\s+"," ",sellers[0]).strip(" .,:;") if sellers else "Seller not identified"
+  sellers=re.findall(r'"seller"\s*:\s*\{[^{}]*?"name"\s*:\s*"([^"]+)"',text,re.I)
+  sellers+=re.findall(r'(?:seller|seller name)\s*:?\s*([a-z0-9_.-]{3,40})',text,re.I)
+  seller=re.sub(r"\s+"," ",sellers[0]).strip(" .,:;") if sellers else "Seller not identified"
   return False,f"Marketplace: {retailer} · {seller}"
  aliases={"Target":("target",),"Walmart":("walmart",),"Best Buy":("best buy","bestbuy")}
  sellers=re.findall(r'"seller"\s*:\s*\{[^{}]*?"name"\s*:\s*"([^"]+)"',text,re.I)
