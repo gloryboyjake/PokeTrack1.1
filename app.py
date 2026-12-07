@@ -282,13 +282,11 @@ def direct_catalog_url(retailer):
   "Target":"https://www.target.com/c/trading-card-games-cards-toys/pokemon/-/N-d4gjqZ569t0",
   "Walmart":"https://www.walmart.com/cp/pokemon/3580439",
   "Best Buy":"https://www.bestbuy.com/site/pokemon/pokemon-trading-cards/pcmcat1741200145801.c",
-  "Barnes & Noble":"https://www.barnesandnoble.com/s/pokemon",
-  "Costco":"https://www.costco.com/CatalogSearch?keyword=pokemon",
+  "Barnes & Noble":"https://www.barnesandnoble.com/shop/pokemon",
+  "Costco":"https://www.costco.com/CatalogSearch?keyword=pokemon+trading+cards",
   "Sam's Club":"https://www.samsclub.com/browse/Pokemon/16860219",
   "Hobby Lobby":"https://www.hobbylobby.com/search/?q=pokemon",
-  "Books-A-Million":"https://www.booksamillion.com/search?query=pokemon",
-  "Gabe's":"https://www.gabesstores.com/",
-  "Amazon":"https://www.amazon.com/s?k=pokemon+trading+cards",
+  "Books-A-Million":"https://www.booksamillion.com/search?query=pokemon+tcg",
  }
  return urls.get(retailer)
 def is_pokemon_tcg_title(title):
@@ -416,12 +414,17 @@ SEED_PRODUCT_URLS={
  "Target":["https://www.target.com/p/-/A-1010892076","https://www.target.com/p/-/A-1011483406"],
  "Walmart":["https://www.walmart.com/ip/15718673510","https://www.walmart.com/ip/20161351456","https://www.walmart.com/ip/20754418655","https://business.walmart.com/ip/POKEMON-SV10-DESTINED-RIVALS-D7-ELITE-TRAINER-BOX/19965460207"],
  "Best Buy":[
-  "https://www.bestbuy.com/product/pokemon-trading-card-game-30th-celebration-elite-trainer-box/JJG2TL8XCJ",
-  "https://www.bestbuy.com/product/pokemon-trading-card-game-mega-evolution-pitch-black-elite-trainer-box/JJG2TL8J45",
-  "https://www.bestbuy.com/product/pokemon-trading-card-game-mega-evolution-chaos-rising-elite-trainer-box/JJG2TL34RT",
-  "https://www.bestbuy.com/product/pokemon-trading-card-game-mega-evolution-delta-reign-elite-trainer-box/JJG2TL8QGY",
-  "https://www.bestbuy.com/product/pokemon-trading-card-game-mega-evolution-perfect-order-elite-trainer-box/JJG2TL3W86",
-  "https://www.bestbuy.com/product/pokemon-trading-card-game-30th-celebration-ultra-premium-collection-day-or-night-1-ultra-premium-collection-per-order-styles-may-vary/JJG2TL8254"
+  "https://www.bestbuy.com/product/pokemon-trading-card-game-30th-celebration-etb/6685559"
+ ],
+ "Costco":[
+  "https://www.costco.com/p/-/2007497",
+  "https://www.costco.com/p/-/2007493"
+ ],
+ "Sam's Club":[
+  "https://www.samsclub.com/ip/Pokemon-TCG-Classic-Box-Card-Pack/13971360988"
+ ],
+ "Books-A-Million":[
+  "https://www.booksamillion.com/p/Pok%C3%A9mon-Mega-Evolution-Delta-Reign/Pok%C3%A9mon/F196214165809"
  ]
 }
 
@@ -457,6 +460,10 @@ def search_products(retailer, progress_callback=None):
   seed_url=clean_url(seed)
   if seed_url and retailer_domain_match(seed_url,domain) and retailer_product_url_is_valid(retailer,seed_url):
    found.setdefault(seed_url,"Pokemon TCG Elite Trainer Box")
+ # Amazon has no approved public catalog route in this scanner; Gabe's has no
+ # public product catalog. Do not route around access controls or infer zero stock.
+ if not catalog and not found:
+  raise RuntimeError(f"{retailer} has no supported public Pokémon TCG catalog endpoint or verified product seeds")
  if catalog:
   try:
    # Search the retailer's own Pokémon TCG listing and follow at most ten pages.
