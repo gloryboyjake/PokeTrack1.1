@@ -65,7 +65,7 @@ def main():
         print(f"Target branch browser check: {branch_check['status']} | {branch_check['detail']}", flush=True)
     else:
         db.close()
-        print("SKIPPED live browser branch check: live scan did not produce both a Target branch and a verified Target product offer.", flush=True)
+        print("SKIPPED live browser branch check: live scan did not produce both a Target branch and a Target product candidate.", flush=True)
 
     print("=== BRANCH STOCK LOGIC ===", flush=True)
     assert radar.branch_stock_status("Only 3 left in stock")[:2] == ("in_stock", 3)
