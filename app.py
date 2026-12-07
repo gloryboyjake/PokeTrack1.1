@@ -574,7 +574,7 @@ def search_products(retailer, progress_callback=None):
  # collect actual Target product-page links across its paginated catalog.
  if retailer=="Target" and len(found)<20:
   from urllib.parse import urlsplit,urlunsplit,parse_qsl,urlencode
-  for page_no in range(32):
+  for page_no in range(3):
    parts=urlsplit(catalog); params=dict(parse_qsl(parts.query))
    params["Nao"]=str(page_no*24)
    target_page=urlunsplit((parts.scheme,parts.netloc,parts.path,urlencode(params),parts.fragment))
