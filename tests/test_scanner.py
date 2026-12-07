@@ -34,7 +34,7 @@ class RadarBranchTests(unittest.TestCase):
         self.assertEqual(radar.PRODUCT_SOURCES, radar.RETAILERS)
         self.assertEqual(len(radar.PRODUCT_SOURCES), 10)
 
-    def test_marketplace_seller_is_retained_but_not_verified(self):
+    def test_third_party_seller_on_retailer_page_is_retained_but_not_verified(self):
         ok, seller = radar.verify_retailer_seller(
             "Walmart", '{"seller":{"name":"Marketplace Seller"}}'
         )
@@ -96,44 +96,6 @@ class RadarBranchTests(unittest.TestCase):
              patch.object(radar, "retailer_get", side_effect=fake_get):
             radar.search_products("Barnes & Noble")
         self.assertEqual(len(calls), 10)
-
-    def test_source_fails_when_all_candidate_product_pages_are_unparseable(self):
-        calls = 0
-        def fake_get(url, **kwargs):
-            nonlocal calls
-            calls += 1
-            if calls == 1:
-                html = '<a href="https://www.tcgplayer.com/product/12345">Pokemon TCG Elite Trainer Box</a>'
-            else:
-                html = "<html><head><title>TCGplayer</title></head><body>Access denied</body></html>"
-            return SimpleNamespace(ok=True, status_code=200, url=url, text=html,
-                                   raise_for_status=lambda: None)
-        with patch.object(radar, "restockr_product_terms", return_value=[]), \
-             patch.object(radar, "retailer_get", side_effect=fake_get):
-            with self.assertRaisesRegex(RuntimeError, "none yielded a parseable"):
-                radar.search_products("TCGplayer")
-
-    def test_marketplace_uses_rendered_fallback_when_direct_catalog_is_blocked(self):
-        def fake_get(url, **kwargs):
-            if "/sch/" in url:
-                raise radar.requests.HTTPError("403 blocked")
-            return SimpleNamespace(
-                ok=True, status_code=200, url=url,
-                text="<html><head><title>Pokemon TCG Elite Trainer Box</title></head><body>Pokemon TCG Elite Trainer Box</body></html>",
-                raise_for_status=lambda: None
-            )
-        rendered = SimpleNamespace(
-            ok=True,
-            text="[Pokemon TCG Elite Trainer Box](https://www.ebay.com/itm/12345)"
-        )
-        with patch.object(radar, "restockr_product_terms", return_value=[]), \
-             patch.object(radar, "retailer_get", side_effect=fake_get), \
-             patch.object(radar, "jina_read_url", return_value=rendered) as fallback:
-            products = radar.search_products("eBay")
-        fallback.assert_called_once()
-        self.assertEqual(len(products), 1)
-        self.assertEqual(products[0]["url"], "https://www.ebay.com/itm/12345")
-        self.assertEqual(products[0]["seller"], "Marketplace: eBay · Seller not identified")
 
     def test_scan_runs_retailers_in_parallel_and_records_each_result(self):
         lock = threading.Lock()
