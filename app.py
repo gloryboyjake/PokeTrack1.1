@@ -518,6 +518,9 @@ def search_products(retailer, progress_callback=None):
    catalog_error=e
    log.warning("Direct retailer catalog unavailable for %s: %s",retailer,e)
 
+ if catalog_pages_read and not found:
+  raise RuntimeError(f"{retailer} catalog loaded but exposed no parseable Pokémon TCG product URLs; zero stock was not inferred")
+
  # Target can return an incomplete category page to ordinary HTTP clients.
  # Its rendered-page fallback follows the same ten-page ceiling.
  if retailer=="Target" and len(found)<20:
