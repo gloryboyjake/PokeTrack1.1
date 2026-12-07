@@ -656,10 +656,10 @@ def search_products(retailer, progress_callback=None):
   u,title=item
   try:
    page=retailer_get(u,headers=HEADERS,timeout=18)
-   if (retailer=="Target" and ((not page.ok) or re.search(r"robot or human|captcha|verify you are human|access denied|unusual traffic",page.text[:30000],re.I))):
+   if (retailer in ("Target","Best Buy") and ((not page.ok) or re.search(r"robot or human|captcha|verify you are human|access denied|unusual traffic",page.text[:30000],re.I))):
     rendered=jina_read_url(u,timeout=20)
     if rendered and rendered.ok:
-     log.info("Target product page retrieved through rendered-page fallback: %s",u)
+     log.info("%s product page retrieved through rendered-page fallback: %s",retailer,u)
      return item,rendered
    if (not page.ok) or re.search(r"robot or human|captcha|verify you are human|access denied|unusual traffic",page.text[:30000],re.I):
     log.info("Retailer page blocked for %s; availability remains unknown",u)
