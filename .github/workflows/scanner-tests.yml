@@ -1,4 +1,4 @@
-name: PokeTrack branch tests
+name: PokeTrack branch tests # includes live, isolated QA
 on:
   push:
     branches: [perf/ten-page-retailer-scan]
