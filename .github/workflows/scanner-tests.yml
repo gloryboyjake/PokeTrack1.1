@@ -20,7 +20,5 @@ jobs:
         run: python -m py_compile app.py
       - name: Run scanner regression tests
         run: python -m unittest discover -s tests -v
-      - name: Install Chromium for branch inventory smoke
-        run: python -m playwright install --with-deps chromium
       - name: Live retailer/store-directory QA
         run: python tests/live_qa.py
