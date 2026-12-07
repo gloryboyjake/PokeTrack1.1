@@ -36,8 +36,6 @@ RETAILERS = {
     "Barnes & Noble": ["barnesandnoble.com"],
     "Costco": ["costco.com"],
     "Sam's Club": ["samsclub.com"],
-    "Walgreens": ["walgreens.com"],
-    "Dollar General": ["dollargeneral.com"],
     "Hobby Lobby": ["hobbylobby.com"],
     "Books-A-Million": ["booksamillion.com"],
     "Gabe's": ["gabesstores.com"],
