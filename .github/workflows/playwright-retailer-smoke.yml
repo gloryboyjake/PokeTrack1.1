@@ -3,6 +3,8 @@ name: Playwright retailer smoke test
 on:
   pull_request:
     branches: [main]
+  push:
+    branches: [fix/verified-inventory]
   workflow_dispatch:
 
 permissions:
