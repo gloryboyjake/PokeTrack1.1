@@ -43,6 +43,9 @@ class RadarBranchTests(unittest.TestCase):
         )
         self.assertTrue(ok)
         self.assertEqual(seller, "Walmart")
+        ok, seller = radar.verify_retailer_seller("Walmart", "<html><title>Pokemon TCG ETB</title></html>")
+        self.assertFalse(ok)
+        self.assertEqual(seller, "Seller not identified")
 
     def test_products_api_includes_both_seller_types_retailer_first(self):
         db = radar.conn()
