@@ -169,7 +169,7 @@ CREATE TABLE IF NOT EXISTS stores(id INTEGER PRIMARY KEY, retailer TEXT NOT NULL
  city TEXT, state TEXT, postcode TEXT, lat REAL NOT NULL, lon REAL NOT NULL, distance REAL NOT NULL,
  source TEXT NOT NULL, source_url TEXT, checked_at TEXT NOT NULL, UNIQUE(retailer,name,lat,lon));
 CREATE TABLE IF NOT EXISTS products(id INTEGER PRIMARY KEY, retailer TEXT NOT NULL, title TEXT NOT NULL,
- url TEXT NOT NULL UNIQUE, price TEXT, availability TEXT NOT NULL DEFAULT 'unknown',
+ url TEXT NOT NULL UNIQUE, sku TEXT, price TEXT, availability TEXT NOT NULL DEFAULT 'unknown',
  source TEXT NOT NULL, first_seen TEXT NOT NULL, last_seen TEXT NOT NULL,last_checked TEXT NOT NULL DEFAULT '',
  seller_verified INTEGER NOT NULL DEFAULT 0, seller_name TEXT, popularity_score INTEGER NOT NULL DEFAULT 0, popularity_reason TEXT);
 CREATE TABLE IF NOT EXISTS poketrack_scan_runs(id INTEGER PRIMARY KEY, kind TEXT NOT NULL, started_at TEXT NOT NULL,
@@ -201,7 +201,7 @@ def conn():
     for name,decl in [("progress","INTEGER NOT NULL DEFAULT 0"),("phase","TEXT NOT NULL DEFAULT ''"),("current","INTEGER NOT NULL DEFAULT 0"),("total","INTEGER NOT NULL DEFAULT 0")]:
      if name not in scan_cols: c.execute(f"ALTER TABLE poketrack_scan_runs ADD COLUMN {name} {decl}")
     cols={r[1] for r in c.execute("PRAGMA table_info(products)")}
-    for name,decl in [("last_checked","TEXT NOT NULL DEFAULT ''"),("seller_verified","INTEGER NOT NULL DEFAULT 0"),("seller_name","TEXT"),("popularity_score","INTEGER NOT NULL DEFAULT 0"),("popularity_reason","TEXT"),("discovery_sources","TEXT"),("stock_checked_at","TEXT")]:
+    for name,decl in [("last_checked","TEXT NOT NULL DEFAULT ''"),("sku","TEXT"),("seller_verified","INTEGER NOT NULL DEFAULT 0"),("seller_name","TEXT"),("popularity_score","INTEGER NOT NULL DEFAULT 0"),("popularity_reason","TEXT"),("discovery_sources","TEXT"),("stock_checked_at","TEXT")]:
      if name not in cols: c.execute(f"ALTER TABLE products ADD COLUMN {name} {decl}")
     # A worker thread cannot survive a Railway container restart. Close stale
     # running rows so the dashboard never displays a permanently frozen scan.
@@ -409,6 +409,29 @@ SEED_PRODUCT_URLS={
  ]
 }
 
+BESTBUY_SKU_WATCHLIST={
+ "6685559":"Pokémon - Trading Card Game: 30th Celebration Elite Trainer Box",
+ "6685573":"Pokémon - Trading Card Game: 30th Celebration Booster Bundle",
+ "6685563":"Pokémon - Trading Card Game: 30th Celebration Ultra-Premium Collection",
+ "6685574":"Pokémon - Trading Card Game: 30th Celebration Tech Sticker Collection",
+ "6685567":"Pokémon - Trading Card Game: 30th Celebration Knock Out Collection",
+ "6685565":"Pokémon - Trading Card Game: 30th Celebration Poster Collection",
+ "6685564":"Pokémon - Trading Card Game: 30th Celebration Figure Collection",
+ "6685561":"Pokémon - Trading Card Game: 30th Celebration Tin",
+ "6685568":"Pokémon - Trading Card Game: 30th Celebration Binder Collection",
+ "6689677":"Pokémon - Trading Card Game: Mega Evolution Delta Reign Booster Box (36 Packs)",
+ "6689672":"Pokémon - Trading Card Game: Mega Evolution Delta Reign Elite Trainer Box",
+ "6689678":"Pokémon - Trading Card Game: Mega Evolution Delta Reign Booster Bundle",
+ "6689673":"Pokémon - Trading Card Game: Mega Evolution Delta Reign 3-Pack Booster",
+ "6689674":"Pokémon - Trading Card Game: Mega Evolution Delta Reign Sleeved Booster",
+ "6639103":"Pokémon - Trading Card Game: Mega Evolution Elite Trainer Box",
+ "6678361":"Pokémon - Trading Card Game: Mega Evolution Pitch Black Elite Trainer Box",
+ "6678362":"Pokémon - Trading Card Game: Mega Evolution Pitch Black Booster Box (36 Packs)",
+ "6673725":"Pokémon - Trading Card Game: Mega Evolution Chaos Rising Elite Trainer Box",
+ "6606082":"Pokémon - Trading Card Game: Scarlet & Violet Prismatic Evolutions Elite Trainer Box",
+ "6644581":"Pokémon - Trading Card Game: Mega Charizard X ex Ultra-Premium Collection"
+}
+
 def retailer_product_url_is_valid(retailer,url):
  path=(urlparse(url).path or "").lower()
  if retailer=="Target": return path.startswith("/p/") and bool(re.search(r"/a-\d+",path))
@@ -422,17 +445,20 @@ def search_products(retailer, progress_callback=None):
  catalog=direct_catalog_url(retailer)
  domain=RETAILERS[retailer][0]
  found={}
+ if retailer=="Best Buy":
+  for sku,title in BESTBUY_SKU_WATCHLIST.items():
+   found[f"https://www.bestbuy.com/product/pokemon/{sku}"]=title
  def add_candidate(raw_url,title):
   u=clean_url(raw_url)
   title=(title or "").strip()
   if not u or not retailer_domain_match(u,domain) or not retailer_product_url_is_valid(retailer,u): return
   if not title or not is_pokemon_tcg_title(title): return
   found.setdefault(u,title[:250])
- for seed in SEED_PRODUCT_URLS.get(retailer,[]):
+ for seed in (SEED_PRODUCT_URLS.get(retailer,[]) if retailer != "Best Buy" else []):
   seed_url=clean_url(seed)
   if seed_url and retailer_domain_match(seed_url,domain) and retailer_product_url_is_valid(retailer,seed_url):
    found.setdefault(seed_url,"Pokemon TCG Elite Trainer Box")
- if catalog:
+ if catalog and retailer != "Best Buy":
   try:
    # Target category listings are paginated. Walk the visible category pages and
    # collect every retailer-owned product link exposed by the page, not just a
@@ -523,10 +549,10 @@ def search_products(retailer, progress_callback=None):
      sitemap_queue.append(line.split(":",1)[1].strip())
  except requests.RequestException as e:
   log.warning("Robots.txt unavailable for %s: %s",retailer,e)
- if not sitemap_queue: sitemap_queue=[f"https://www.{domain}/sitemap.xml"]
+ if not sitemap_queue and retailer != "Best Buy": sitemap_queue=[f"https://www.{domain}/sitemap.xml"]
  sitemap_seen=set()
  sitemap_product_count=0
- while sitemap_queue and len(sitemap_seen)<40 and sitemap_product_count<500:
+ while retailer != "Best Buy" and sitemap_queue and len(sitemap_seen)<40 and sitemap_product_count<500:
   sitemap_url=sitemap_queue.pop(0)
   if sitemap_url in sitemap_seen: continue
   sitemap_seen.add(sitemap_url)
@@ -560,7 +586,7 @@ def search_products(retailer, progress_callback=None):
   "Pokemon Mega Evolution Pokemon TCG",
   "Pokemon trading card collection box"
  ]
- for term_index,term in enumerate(search_terms,1):
+ for term_index,term in enumerate(search_terms if retailer != "Best Buy" else [],1):
   query=f"site:{domain} {term}"
   try:
    if progress_callback: progress_callback(0.24+0.08*term_index/len(search_terms),f"{retailer}: searching public product results {term_index}/{len(search_terms)}")
@@ -595,8 +621,12 @@ def search_products(retailer, progress_callback=None):
    log.warning("%s: free Bing RSS discovery query failed (%s): %s",retailer,term_index,str(e)[:180])
  # Search-engine results supplement retailer catalog pages, sitemaps and curated seeds.
  products=[]; c=conn()
+ if retailer=="Best Buy":
+  keep_urls=[f"https://www.bestbuy.com/product/pokemon/{sku}" for sku in BESTBUY_SKU_WATCHLIST]
+  placeholders=",".join("?" for _ in keep_urls)
+  c.execute(f"DELETE FROM products WHERE retailer=? AND url NOT IN ({placeholders})",("Best Buy",*keep_urls))
  priority=("30th","delta-reign","ascended-heroes","chaos-rising","pitch-black","prismatic","mega-evolution","151","charizard","booster-bundle","elite-trainer")
- candidate_limit=500 if retailer=="Target" else 150
+ candidate_limit=len(BESTBUY_SKU_WATCHLIST) if retailer=="Best Buy" else (500 if retailer=="Target" else 150)
  candidates=sorted(found.items(),key=lambda item:(0 if any(term in (item[0]+" "+item[1]).lower() for term in priority) else 1))[:candidate_limit]
  def fetch_candidate(item):
   u,title=item
@@ -693,14 +723,16 @@ def search_products(retailer, progress_callback=None):
    log.info("%s verified: %s | online=%s | price=%s",retailer,title[:100],stock,price)
    score,reason=popularity_for(title,verification_text)
    t=now()
-   c.execute("""INSERT INTO products(retailer,title,url,price,availability,source,first_seen,last_seen,last_checked,seller_verified,seller_name,popularity_score,popularity_reason,discovery_sources,stock_checked_at)
-    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(url) DO UPDATE SET title=excluded.title,
+   sku_match=re.search(r"/(\d{7,8})(?:/|$)",urlparse(u).path)
+   sku=sku_match.group(1) if sku_match else None
+   c.execute("""INSERT INTO products(retailer,title,url,sku,price,availability,source,first_seen,last_seen,last_checked,seller_verified,seller_name,popularity_score,popularity_reason,discovery_sources,stock_checked_at)
+    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(url) DO UPDATE SET title=excluded.title,sku=COALESCE(excluded.sku,products.sku),
     price=COALESCE(excluded.price,products.price),seller_verified=1,seller_name=excluded.seller_name,
     popularity_score=excluded.popularity_score,popularity_reason=excluded.popularity_reason,
     availability=excluded.availability,source=excluded.source,last_seen=excluded.last_seen,
     last_checked=excluded.last_checked,discovery_sources=excluded.discovery_sources,stock_checked_at=excluded.stock_checked_at""",
-    (retailer,title,u,price,stock,"retailer product page",t,t,t,1,seller,score,reason,"Retailer catalog/sitemap + free Bing RSS search + curated seeds",t))
-   products.append({"retailer":retailer,"title":title,"url":u,"price":price,"availability":stock,"seller":seller,"popularity_score":score,"popularity_reason":reason})
+    (retailer,title,u,sku,price,stock,"retailer product page",t,t,t,1,seller,score,reason,"Best Buy verified SKU allowlist" if retailer=="Best Buy" else "Retailer catalog/sitemap + free Bing RSS search + curated seeds",t))
+   products.append({"retailer":retailer,"title":title,"sku":sku,"url":u,"price":price,"availability":stock,"seller":seller,"popularity_score":score,"popularity_reason":reason})
   except Exception as e:
    log.warning("Retailer product page parse failed for %s (%s): %s",retailer,u,e)
  c.commit(); c.close()
@@ -832,8 +864,8 @@ def run_scan(kind):
    update_scan_progress(rid,1,"Discovering physical store locations",0,1)
    n=discover_stores();total+=n;notes.append(f"{n} physical store locations discovered")
    update_scan_progress(rid,10 if kind=="all" else 95,"Physical store directory refreshed",1,1)
-  if kind in ("all","products"):
-   retailer_names=list(RETAILERS)
+  if kind in ("all","products","bestbuy"):
+   retailer_names=["Best Buy"] if kind=="bestbuy" else list(RETAILERS)
    for idx,retailer in enumerate(retailer_names,1):
     phase_pct=(10+int(idx*60/len(retailer_names))) if kind=="all" else int(idx*95/len(retailer_names))
     update_scan_progress(rid,phase_pct-1,f"Scanning {retailer} product listings",idx-1,len(retailer_names))
@@ -885,7 +917,7 @@ HTML="""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="v
 </style></head><body><header><h1>⚡ PokeTrack Radar</h1><p>Physical store discovery · Pokémon product listings · Winchester, VA 22601 · 80-mile radius</p></header><main>
 <section class="panel"><h2>Retailer scan status</h2><p class="muted">Latest product-listing scan result for each retailer. Successful means the retailer scan completed without an application error; product count shows verified product pages found.</p><div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;text-align:left"><thead><tr><th style="padding:10px;border-bottom:1px solid var(--line)">Business</th><th style="padding:10px;border-bottom:1px solid var(--line)">Scan status</th><th style="padding:10px;border-bottom:1px solid var(--line)">Verified products</th><th style="padding:10px;border-bottom:1px solid var(--line)">Last checked</th></tr></thead><tbody id="retailerScanRows"><tr><td colspan="4" class="muted" style="padding:10px">No retailer scan results yet.</td></tr></tbody></table></div></section>
 <div class="grid"><div class="stat"><b id="stores">—</b><span class="muted">Physical stores found</span></div><div class="stat"><b id="products">—</b><span class="muted">Product listings</span></div><div class="stat"><b id="stock">—</b><span class="muted">In-store products confirmed</span></div><div class="stat"><b id="onlineStock">—</b><span class="muted">Online products in stock (retailer-reported)</span></div><div class="stat"><b id="last">—</b><span class="muted">Last completed scan</span></div></div>
-<section class="panel"><h2>Radar controls</h2><p class="muted">Store locations come from a researched retailer branch directory. Online stock is counted separately from physical-store stock. Online counts include only verified retailer-owned product pages that explicitly report online availability. Physical-store counts require branch-specific evidence; blocked or unconfirmed results remain unknown.</p><div class="toolbar"><button onclick="scan('all')">Run full scan</button><button onclick="scan('stores')">Refresh store directory</button><button onclick="scan('products')">Scan product listings</button><button onclick="scan('inventory')">Browser-based store stock scan</button><span id="msg" class="muted">Ready</span></div><div class="scan-progress"><div class="scan-progress-head"><b id="progressPhase">No scan running</b><b id="progressPercent">0%</b></div><div class="progress-track"><div id="progressFill" class="progress-fill"></div></div><div class="progress-meta"><span id="progressCount">Waiting for scan</span><span id="progressState">Idle</span></div></div></section>
+<section class="panel"><h2>Radar controls</h2><p class="muted">Store locations come from a researched retailer branch directory. Online stock is counted separately from physical-store stock. Online counts include only verified retailer-owned product pages that explicitly report online availability. Physical-store counts require branch-specific evidence; blocked or unconfirmed results remain unknown.</p><div class="toolbar"><button onclick="scan('all')">Run full scan</button><button onclick="scan('stores')">Refresh store directory</button><button onclick="scan('bestbuy')">Scan Best Buy SKU watchlist</button><button onclick="scan('inventory')">Browser-based store stock scan</button><span id="msg" class="muted">Ready</span></div><div class="scan-progress"><div class="scan-progress-head"><b id="progressPhase">No scan running</b><b id="progressPercent">0%</b></div><div class="progress-track"><div id="progressFill" class="progress-fill"></div></div><div class="progress-meta"><span id="progressCount">Waiting for scan</span><span id="progressState">Idle</span></div></div></section>
 <div class="tabs"><button class="active" onclick="tab('stores',this)">Physical stores</button><button onclick="tab('products',this)">Product listings</button><button onclick="tab('history',this)">Scan history</button></div>
 <section class="panel"><div class="toolbar"><input id="q" placeholder="Filter by store, city, product…" oninput="draw()"><select id="retailer" onchange="draw()"><option value="">All retailers</option></select><select id="availability" onchange="draw()"><option value="">All availability</option><option value="in_stock">Explicitly in stock</option><option value="out_of_stock">Explicitly sold out</option><option value="unknown">Unknown</option></select></div><div id="list" class="muted">Loading…</div></section>
 <p class="muted">Store locations are loaded from the researched branch directory. No map service is used. Product links open retailer websites. Availability can change and must be confirmed with the retailer.</p></main><script>
@@ -894,7 +926,7 @@ async function load(){try{let [a,b,c,d,e,f]=await Promise.all(['/api/stores','/a
 function renderRetailerScanStatuses(){let el=document.getElementById('retailerScanRows');if(!retailerScanStatuses.length){el.innerHTML='<tr><td colspan="4" class="muted" style="padding:10px">No retailer scan results yet. Run a product-listings scan.</td></tr>';return}el.innerHTML=retailerScanStatuses.map(x=>'<tr><td style="padding:10px;border-bottom:1px solid var(--line)"><b>'+esc(x.retailer)+'</b></td><td style="padding:10px;border-bottom:1px solid var(--line)"><span class="pill '+(x.status==='successful'?'ok':x.status==='unsuccessful'?'warn':'')+'">'+(x.status==='successful'?'Successful':x.status==='unsuccessful'?'Unsuccessful':esc(x.status))+'</span></td><td style="padding:10px;border-bottom:1px solid var(--line)">'+Number(x.product_count||0)+'</td><td style="padding:10px;border-bottom:1px solid var(--line)">'+esc(x.checked_at?new Date(x.checked_at).toLocaleString():'—')+'</td></tr>').join('')}
 function renderProgress(){let run=history.find(x=>x.status==='running')||history[0];let active=run&&run.status==='running';let pct=run?Number(run.progress||0):0;document.getElementById('progressFill').style.width=pct+'%';document.getElementById('progressPercent').textContent=pct+'%';document.getElementById('progressPhase').textContent=run?(run.phase|| (active?'Scan running':'Last scan')):'No scan running';document.getElementById('progressCount').textContent=run&&Number(run.total)>0?(Number(run.current||0)+' / '+Number(run.total)+' steps'):(active?'Working…':'Waiting for scan');document.getElementById('progressState').textContent=active?'In progress':run?run.status:'Idle';if(run&&run.status==='completed'){document.getElementById('progressFill').style.width='100%';document.getElementById('progressPercent').textContent='100%'}}
 function esc(s){return String(s||'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
-function draw(){let q=document.getElementById('q').value.toLowerCase(),r=document.getElementById('retailer').value,a=document.getElementById('availability').value;let rows=mode==='stores'?[...stores].sort((a,b)=>Number(b.in_stock_products||0)-Number(a.in_stock_products||0)||Number(b.online_in_stock_products||0)-Number(a.online_in_stock_products||0)||Number(a.distance||0)-Number(b.distance||0)):mode==='products'?products:history;rows=rows.filter(x=>(!r||x.retailer===r)&&(!a||x.availability===a)&&JSON.stringify(x).toLowerCase().includes(q));document.getElementById('list').innerHTML=rows.length?rows.map(x=>mode==='stores'?'<div class="item"><div><b>'+esc(x.name)+'</b><div class="muted">'+esc(x.retailer)+' · '+esc(x.address||x.city||'Address not listed')+'</div><div class="muted">'+Number(x.distance).toFixed(1)+' miles from 22601 · <a href="'+esc(x.source_url)+'" target="_blank">Store page</a></div><div class="grid" style="grid-template-columns:repeat(2,minmax(0,1fr));margin:12px 0"><div class="stat"><b>'+(x.inventory_check_status==='checked'||x.inventory_check_status==='partial'?Number(x.in_stock_products||0):'—')+'</b><span class="muted">In-store products confirmed at this branch</span><div class="muted">'+esc(x.inventory_check_status==='unsupported'?'Branch check not supported':x.inventory_check_status==='error'?'Branch check failed':x.inventory_check_status==='checked'||x.inventory_check_status==='partial'?'Based on branch-specific checks':'Not checked')+'</div></div><div class="stat"><b>'+Number(x.online_in_stock_products||0)+'</b><span class="muted">Online products in stock</span><div class="muted">Retailer-wide · '+Number(x.online_listings||0)+' verified listings; not branch-specific</div></div></div><details><summary>Online inventory · '+Number(x.online_in_stock_products||0)+' in stock / '+Number(x.online_listings||0)+' total retailer listings</summary>'+((products.filter(p=>p.retailer===x.retailer&&p.availability==='in_stock').length)?products.filter(p=>p.retailer===x.retailer&&p.availability==='in_stock').map(p=>'<div class="muted"><a href="'+esc(p.url)+'" target="_blank">'+esc(p.title)+'</a> · '+esc(p.price||'Price not listed')+' · In stock online</div>').join(''):'<div class="muted">No verified online in-stock listings currently recorded for this retailer.</div>')+'</details><details><summary>View branch inventory</summary>'+((inventory.filter(y=>y.store_id===x.id).length)?inventory.filter(y=>y.store_id===x.id).map(y=>'<div class="muted">'+esc(y.product_title)+' — '+(y.status==='in_stock'?'In stock — '+esc(y.quantity_label):y.status==='out_of_stock'?'Out of stock':'Unknown')+' · '+esc(y.checked_at||'')+' · <a href="'+esc(y.source_url)+'" target="_blank">Retailer product page</a><div class="muted">'+esc(y.detail||'')+'</div></div>').join(''):'<div class="muted">No verified branch-specific product results. This does not mean the store is out of stock.</div>')+'</details></div><span class="pill">'+esc(x.inventory_check_time?'Checked '+new Date(x.inventory_check_time).toLocaleString():'Not checked')+'</span></div>':mode==='products'?'<div class="item"><div><b><a href="'+esc(x.url)+'" target="_blank">'+esc(x.title)+'</a></b><div class="muted">'+esc(x.retailer)+' · '+esc(x.price||'Price not listed')+' · '+esc(x.seller_name||'Seller not listed')+'</div><div class="muted">Checked '+esc(x.stock_checked_at||x.last_checked||'unknown')+'</div></div><span class="pill">'+(x.availability==='in_stock'?'In stock':x.availability==='out_of_stock'?'Out of stock':'Unknown')+'</span></div>':'<div class="item"><div><b>'+esc(x.kind)+' · '+esc(x.status)+'</b><div class="muted">'+esc(x.message)+'</div></div><span class="pill">'+esc(x.started_at)+'</span></div>').join(''):'<p class="muted">No matching records yet. Run a scan to populate this section.</p>'}
+function draw(){let q=document.getElementById('q').value.toLowerCase(),r=document.getElementById('retailer').value,a=document.getElementById('availability').value;let rows=mode==='stores'?[...stores].sort((a,b)=>Number(b.in_stock_products||0)-Number(a.in_stock_products||0)||Number(b.online_in_stock_products||0)-Number(a.online_in_stock_products||0)||Number(a.distance||0)-Number(b.distance||0)):mode==='products'?products:history;rows=rows.filter(x=>(!r||x.retailer===r)&&(!a||x.availability===a)&&JSON.stringify(x).toLowerCase().includes(q));document.getElementById('list').innerHTML=rows.length?rows.map(x=>mode==='stores'?'<div class="item"><div><b>'+esc(x.name)+'</b><div class="muted">'+esc(x.retailer)+' · '+esc(x.address||x.city||'Address not listed')+'</div><div class="muted">'+Number(x.distance).toFixed(1)+' miles from 22601 · <a href="'+esc(x.source_url)+'" target="_blank">Store page</a></div><div class="grid" style="grid-template-columns:repeat(2,minmax(0,1fr));margin:12px 0"><div class="stat"><b>'+(x.inventory_check_status==='checked'||x.inventory_check_status==='partial'?Number(x.in_stock_products||0):'—')+'</b><span class="muted">In-store products confirmed at this branch</span><div class="muted">'+esc(x.inventory_check_status==='unsupported'?'Branch check not supported':x.inventory_check_status==='error'?'Branch check failed':x.inventory_check_status==='checked'||x.inventory_check_status==='partial'?'Based on branch-specific checks':'Not checked')+'</div></div><div class="stat"><b>'+Number(x.online_in_stock_products||0)+'</b><span class="muted">Online products in stock</span><div class="muted">Retailer-wide · '+Number(x.online_listings||0)+' verified listings; not branch-specific</div></div></div><details><summary>Online inventory · '+Number(x.online_in_stock_products||0)+' in stock / '+Number(x.online_listings||0)+' total retailer listings</summary>'+((products.filter(p=>p.retailer===x.retailer&&p.availability==='in_stock').length)?products.filter(p=>p.retailer===x.retailer&&p.availability==='in_stock').map(p=>'<div class="muted"><a href="'+esc(p.url)+'" target="_blank">'+esc(p.title)+'</a> · '+esc(p.price||'Price not listed')+' · In stock online</div>').join(''):'<div class="muted">No verified online in-stock listings currently recorded for this retailer.</div>')+'</details><details><summary>View branch inventory</summary>'+((inventory.filter(y=>y.store_id===x.id).length)?inventory.filter(y=>y.store_id===x.id).map(y=>'<div class="muted">'+esc(y.product_title)+' — '+(y.status==='in_stock'?'In stock — '+esc(y.quantity_label):y.status==='out_of_stock'?'Out of stock':'Unknown')+' · '+esc(y.checked_at||'')+' · <a href="'+esc(y.source_url)+'" target="_blank">Retailer product page</a><div class="muted">'+esc(y.detail||'')+'</div></div>').join(''):'<div class="muted">No verified branch-specific product results. This does not mean the store is out of stock.</div>')+'</details></div><span class="pill">'+esc(x.inventory_check_time?'Checked '+new Date(x.inventory_check_time).toLocaleString():'Not checked')+'</span></div>':mode==='products'?'<div class="item"><div><b><a href="'+esc(x.url)+'" target="_blank">'+esc(x.title)+'</a></b><div class="muted">'+esc(x.retailer)+' · '+esc(x.price||'Price not listed')+' · '+esc(x.seller_name||'Seller not listed')+' · SKU '+esc(x.sku||'not captured')+'</div><div class="muted">Checked '+esc(x.stock_checked_at||x.last_checked||'unknown')+'</div></div><span class="pill">'+(x.availability==='in_stock'?'In stock':x.availability==='out_of_stock'?'Out of stock':'Unknown')+'</span></div>':'<div class="item"><div><b>'+esc(x.kind)+' · '+esc(x.status)+'</b><div class="muted">'+esc(x.message)+'</div></div><span class="pill">'+esc(x.started_at)+'</span></div>').join(''):'<p class="muted">No matching records yet. Run a scan to populate this section.</p>'}
 async function scan(kind){let m=document.getElementById('msg');m.textContent='Starting scan…';try{let r=await fetch('/api/scan?kind='+kind,{method:'POST'}),d=await r.json();m.textContent=d.message||d.error||'Scan started';if(!r.ok)return;let tries=0;let timer=setInterval(async()=>{tries++;await load();let running=history.some(x=>x.status==='running');if(!running||tries>=180){clearInterval(timer);m.textContent=running?'Scan is still running; you can keep using the dashboard.':'Scan finished. '+(history[0]?.message||'Results refreshed.')}},4000)}catch(e){m.textContent='Scan failed: '+e}}
 load();setInterval(load,60000);
 </script></body></html>"""
@@ -926,7 +958,7 @@ def summary():
 @app.post("/api/scan")
 def api_scan():
  kind=request.args.get("kind","all")
- if kind not in ("all","stores","products","inventory"):return jsonify(error="Invalid scan kind"),400
+ if kind not in ("all","stores","products","inventory","bestbuy"):return jsonify(error="Invalid scan kind"),400
  if not SCAN_LOCK.acquire(blocking=False):
   return jsonify({"status":"busy","message":"A scan is already running. Please wait for it to finish."}),409
  SCAN_LOCK.release()
