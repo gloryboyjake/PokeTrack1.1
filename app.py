@@ -306,14 +306,13 @@ def direct_catalog_url(retailer):
 def is_pokemon_tcg_title(title):
  title=(title or "").lower()
  if not re.search(r'pokemon|pokémon',title): return False
- if re.search(r'figure|plush|costume|apparel|backpack|toy car|lunch box',title): return False
+ if re.search(r'figure|plush|costume|apparel|backpack|toy car|lunch box|\\bcoin\\b|sleeves|playmat|binder|deck box|toploader|storage box',title): return False
  return bool(re.search(r'trading card|tcg|booster|elite trainer|etb|collection box|blister|tin|deck|card pack|card game',title))
 def verify_retailer_seller(retailer, page_text):
  raw_text=page_text or ""
  text=raw_text.lower()
  if retailer in MARKETPLACES:
   sellers=re.findall(r'"seller"\s*:\s*\{[^{}]*?"name"\s*:\s*"([^"]+)"',raw_text,re.I)
-  sellers+=re.findall(r'(?:seller|seller name)\s*:?\s*([a-z0-9_.-]{3,40})',raw_text,re.I)
   seller=re.sub(r"\s+"," ",sellers[0]).strip(" .,:;") if sellers else "Seller not identified"
   return False,f"Marketplace: {retailer} · {seller}"
  aliases={"Target":("target",),"Walmart":("walmart",),"Best Buy":("best buy","bestbuy")}
@@ -685,7 +684,7 @@ def search_products(retailer, progress_callback=None):
     continue
    verified,seller=verify_retailer_seller(retailer,verification_text)
    if not verified:
-    log.info("%s candidate %s retained as marketplace listing (%s)",retailer,candidate_index,title[:100],seller)
+    log.info("%s candidate %s retained as marketplace listing (%s): %s",retailer,candidate_index,title[:100],seller)
    stock=online_stock_status(page_text,embedded+" "+page.text,retailer)
    log.info("%s listing (%s): %s | online=%s | price=%s",retailer,"retailer" if verified else "marketplace",title[:100],stock,price)
    score,reason=popularity_for(title,verification_text,tracker_terms)
