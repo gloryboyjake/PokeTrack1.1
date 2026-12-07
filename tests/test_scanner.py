@@ -39,7 +39,7 @@ class RadarBranchTests(unittest.TestCase):
             "Walmart", '{"seller":{"name":"Marketplace Seller"}}'
         )
         self.assertFalse(ok)
-        self.assertEqual(seller, "Marketplace Seller")
+        self.assertEqual(seller, "Third-party seller: Marketplace Seller")
         ok, seller = radar.verify_retailer_seller(
             "Walmart", '{"seller":{"name":"Walmart.com"}}'
         )
