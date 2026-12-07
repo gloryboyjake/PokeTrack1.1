@@ -1,12 +1,15 @@
 """Live public-site QA against an isolated SQLite database."""
 import os
 import tempfile
+import sys
+from pathlib import Path
 
 fd, db_path = tempfile.mkstemp(prefix="poketrack-live-qa-", suffix=".db")
 os.close(fd)
 os.environ["DB_PATH"] = db_path
 os.environ["START_ZIP"] = "22601"
 os.environ["RADIUS_MILES"] = "80"
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import app as radar
 
