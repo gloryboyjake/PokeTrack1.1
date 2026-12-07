@@ -149,6 +149,23 @@ class RadarBranchTests(unittest.TestCase):
         self.assertEqual(len(rows), 10)
         self.assertTrue(all(row["status"] == "successful" for row in rows))
 
+    def test_retailer_catalog_routes_and_verified_product_seeds(self):
+        self.assertIn("pokemon+tcg", radar.direct_catalog_url("Books-A-Million"))
+        self.assertIn("/shop/pokemon", radar.direct_catalog_url("Barnes & Noble"))
+        self.assertIn("/CatalogSearch", radar.direct_catalog_url("Costco"))
+        self.assertTrue(any("costco.com/p/-/" in u for u in radar.SEED_PRODUCT_URLS["Costco"]))
+        self.assertTrue(any("samsclub.com/ip/" in u for u in radar.SEED_PRODUCT_URLS["Sam's Club"]))
+        self.assertTrue(any("booksamillion.com/p/" in u for u in radar.SEED_PRODUCT_URLS["Books-A-Million"]))
+        self.assertTrue(any("/product/" in u and "6685559" in u for u in radar.SEED_PRODUCT_URLS["Best Buy"]))
+        self.assertIsNone(radar.direct_catalog_url("Amazon"))
+        self.assertIsNone(radar.direct_catalog_url("Gabe's"))
+
+    def test_retailer_without_public_catalog_or_verified_seed_fails_clearly(self):
+        with patch.object(radar, "direct_catalog_url", return_value=None), \\
+             patch.object(radar, "restockr_product_terms", return_value=[]):
+            with self.assertRaisesRegex(RuntimeError, "no supported public"):
+                radar.search_products("Gabe's")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
