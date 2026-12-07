@@ -414,7 +414,7 @@ SEED_PRODUCT_URLS={
  "Target":["https://www.target.com/p/-/A-1010892076","https://www.target.com/p/-/A-1011483406"],
  "Walmart":["https://www.walmart.com/ip/15718673510","https://www.walmart.com/ip/20161351456","https://www.walmart.com/ip/20754418655","https://business.walmart.com/ip/POKEMON-SV10-DESTINED-RIVALS-D7-ELITE-TRAINER-BOX/19965460207"],
  "Best Buy":[
-  "https://www.bestbuy.com/product/pokemon-trading-card-game-30th-celebration-etb/6685559"
+  "https://www.bestbuy.com/product/pokemon-trading-card-game-mega-evolution-delta-reign-booster-box-36-packs/JJG2TL8QYX/sku/6689677"
  ],
  "Costco":[
   "https://www.costco.com/p/-/2007497",
