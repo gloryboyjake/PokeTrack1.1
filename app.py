@@ -438,6 +438,11 @@ BESTBUY_SKU_WATCHLIST={
 }
 
 
+BESTBUY_INVITE_ONLY_SKUS={
+ "6689677":"Best Buy exclusive sales event — invitation required; request an invite.",
+ "6606082":"Best Buy exclusive sales event — invitation required; request an invite."
+}
+
 BESTBUY_MARKETPLACE_SKU_URLS={
  "10890219":("Pokémon - Trading Card Game: Scarlet & Violet Destined Rivals Booster Box (36 Packs)","https://www.bestbuy.com/product/pokemon-trading-card-game-scarlet-violet-destined-rivals-booster-box-36-packs/JJG2TL25CG/sku/10890219"),
  "10983098":("Pokémon - Trading Card Game: Scarlet & Violet Journey Together Booster Box (36 Packs)","https://www.bestbuy.com/product/pokemon-trading-card-game-scarlet-violet-journey-together-booster-box-36-packs/JJG2TL2QS8/sku/10983098"),
@@ -684,6 +689,12 @@ def search_products(retailer, progress_callback=None):
  priority=("30th","delta-reign","ascended-heroes","chaos-rising","pitch-black","prismatic","mega-evolution","151","charizard","booster-bundle","elite-trainer")
  candidate_limit=(len(BESTBUY_SKU_WATCHLIST)+len(BESTBUY_MARKETPLACE_SKU_URLS)) if retailer=="Best Buy" else (500 if retailer=="Target" else 150)
  candidates=sorted(found.items(),key=lambda item:(0 if any(term in (item[0]+" "+item[1]).lower() for term in priority) else 1))[:candidate_limit]
+ if retailer=="Best Buy":
+  # Keep the 20 direct retailer SKUs on every 15-minute pass. Marketplace
+  # offer URLs remain stored separately; scanning all 29 pages hits the
+  # keyless reader's rate limit and obscures the direct-stock pass.
+  direct_sku_urls={bestbuy_sku_product_url(sku,title) for sku,title in BESTBUY_SKU_WATCHLIST.items()}
+  candidates=[item for item in candidates if item[0] in direct_sku_urls]
  def fetch_candidate(item):
   u,title=item
   try:
@@ -776,7 +787,12 @@ def search_products(retailer, progress_callback=None):
     log.info("%s candidate %s rejected: seller not verified (%s)",retailer,candidate_index,title[:100])
     continue
    stock=online_stock_status(page_text,embedded+" "+page.text,retailer)
+   page_sku_match=re.search(r"/(\d{7,8})(?:/|$)",urlparse(u).path)
+   page_sku=page_sku_match.group(1) if page_sku_match else None
    purchase_mode,purchase_detail=purchase_access_from_text(verification_text+" "+page.text)
+   if retailer=="Best Buy" and page_sku in BESTBUY_INVITE_ONLY_SKUS:
+    purchase_mode="invite_required"
+    purchase_detail=BESTBUY_INVITE_ONLY_SKUS[page_sku]
    # Invitation and raffle pages are actionable leads, not open-to-everyone stock.
    if purchase_mode=="invite_required": stock="invite_required"
    elif purchase_mode=="raffle": stock="raffle"
