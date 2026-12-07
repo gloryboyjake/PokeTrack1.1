@@ -50,6 +50,9 @@ class RadarBranchTests(unittest.TestCase):
         )
         self.assertFalse(ok)
         self.assertEqual(seller, "Third-party seller: Marketplace Seller")
+        ok, seller = radar.verify_retailer_seller("Walmart", '<html>Sold by Thu Jul 17 2025 11</html>')
+        self.assertFalse(ok)
+        self.assertEqual(seller, "Seller not identified")
         ok, seller = radar.verify_retailer_seller("Walmart", "<html><title>Pokemon TCG ETB</title></html>")
         self.assertFalse(ok)
         self.assertEqual(seller, "Seller not identified")
@@ -72,6 +75,7 @@ class RadarBranchTests(unittest.TestCase):
 
     def test_non_card_accessories_are_excluded(self):
         self.assertFalse(radar.is_pokemon_tcg_title("Pokémon Totodile Gold Mirror Holo Coin - Pokémon Trading Card Game"))
+        self.assertFalse(radar.is_pokemon_tcg_title("Pokémon Classic Story Collection Box Set, Paperback - Samsclub.com"))
         self.assertTrue(radar.is_pokemon_tcg_title("Pokémon TCG 30th Anniversary Elite Trainer Box"))
 
     def test_products_api_includes_retailer_site_third_party_offers_but_prioritizes_first_party(self):
