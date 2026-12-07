@@ -43,6 +43,22 @@ def main():
     if len(statuses) != len(radar.RETAILERS):
         raise AssertionError(f"Expected {len(radar.RETAILERS)} retailer statuses, got {len(statuses)}")
 
+    print("=== ONE-BRANCH LIVE TARGET INVENTORY SMOKE ===", flush=True)
+    db = radar.conn()
+    target_store = db.execute("SELECT * FROM stores WHERE retailer='Target' ORDER BY distance LIMIT 1").fetchone()
+    target_product = db.execute("SELECT * FROM products WHERE retailer='Target' AND seller_verified=1 ORDER BY popularity_score DESC LIMIT 1").fetchone()
+    if target_store and target_product:
+        db.execute("DELETE FROM stores WHERE id<>?", (target_store["id"],))
+        db.execute("DELETE FROM products WHERE url<>?", (target_product["url"],))
+        db.commit()
+        db.close()
+        print(f"Checking one Target branch: {target_store['name']} ({target_store['postcode']}) with one verified retailer offer: {target_product['title'][:100]}", flush=True)
+        branch_result = radar.scan_store_inventory()
+        print(f"Target branch inventory smoke result: {branch_result}", flush=True)
+    else:
+        db.close()
+        print("SKIPPED live browser branch check: live scan did not produce both a Target branch and a verified Target product offer.", flush=True)
+
     print("=== BRANCH STOCK LOGIC ===", flush=True)
     assert radar.branch_stock_status("Only 3 left in stock")[:2] == ("in_stock", 3)
     assert radar.branch_stock_status("Sold out")[:2] == ("out_of_stock", None)
