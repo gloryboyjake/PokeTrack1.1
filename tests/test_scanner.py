@@ -31,8 +31,8 @@ class RadarBranchTests(unittest.TestCase):
         self.assertIn("Amazon", radar.RETAILERS)
         self.assertNotIn("Dollar General", radar.RETAILERS)
         self.assertNotIn("Walgreens", radar.RETAILERS)
-        self.assertEqual(set(radar.MARKETPLACES), {"eBay", "TCGplayer", "Whatnot", "Mercari"})
-        self.assertEqual(len(radar.PRODUCT_SOURCES), 14)
+        self.assertEqual(radar.PRODUCT_SOURCES, radar.RETAILERS)
+        self.assertEqual(len(radar.PRODUCT_SOURCES), 10)
 
     def test_marketplace_seller_is_retained_but_not_verified(self):
         ok, seller = radar.verify_retailer_seller(
@@ -53,28 +53,17 @@ class RadarBranchTests(unittest.TestCase):
         ok, seller = radar.verify_retailer_seller("Walmart", "<html><title>Pokemon TCG ETB</title></html>")
         self.assertFalse(ok)
         self.assertEqual(seller, "Seller not identified")
-        ok, seller = radar.verify_retailer_seller("eBay", "<html>listing</html>")
-        self.assertFalse(ok)
-        self.assertTrue(seller.startswith("Marketplace: eBay"))
 
     def test_non_card_accessories_are_excluded(self):
         self.assertFalse(radar.is_pokemon_tcg_title("Pokémon Totodile Gold Mirror Holo Coin - Pokémon Trading Card Game"))
         self.assertTrue(radar.is_pokemon_tcg_title("Pokémon TCG 30th Anniversary Elite Trainer Box"))
 
-    def test_marketplace_product_url_rules(self):
-        self.assertTrue(radar.retailer_product_url_is_valid("eBay", "https://www.ebay.com/itm/12345"))
-        self.assertFalse(radar.retailer_product_url_is_valid("eBay", "https://www.ebay.com/sch/i.html"))
-        self.assertTrue(radar.retailer_product_url_is_valid("TCGplayer", "https://www.tcgplayer.com/product/12345"))
-        self.assertTrue(radar.retailer_product_url_is_valid("Whatnot", "https://www.whatnot.com/listing/12345"))
-        self.assertTrue(radar.retailer_product_url_is_valid("Mercari", "https://www.mercari.com/item/m12345"))
-
-    def test_products_api_includes_both_seller_types_retailer_first(self):
+    def test_products_api_includes_retailer_site_third_party_offers_but_prioritizes_first_party(self):
         db = radar.conn()
         stamp = radar.now()
         rows = [
-            ("Walmart", "Marketplace Pokemon TCG ETB", "https://www.walmart.com/ip/marketplace/1", 0, "Marketplace Seller"),
+            ("Walmart", "Third-party Pokemon TCG ETB", "https://www.walmart.com/ip/marketplace/1", 0, "Marketplace Seller"),
             ("Walmart", "Retailer Pokemon TCG ETB", "https://www.walmart.com/ip/2", 1, "Walmart"),
-            ("eBay", "Marketplace Pokemon TCG ETB", "https://www.ebay.com/itm/3", 0, "Marketplace: eBay · Seller")
         ]
         for retailer, title, url, verified, seller in rows:
             db.execute(
@@ -91,7 +80,7 @@ class RadarBranchTests(unittest.TestCase):
         self.assertEqual(products[0]["seller_name"], "Walmart")
         self.assertEqual(products[1]["seller_name"], "Marketplace Seller")
         self.assertEqual(products[1]["seller_verified"], 0)
-        self.assertEqual(products[2]["retailer"], "eBay")
+        self.assertEqual(len(products), 2)
 
     def test_catalog_discovery_stops_at_ten_pages(self):
         calls = []
@@ -170,7 +159,7 @@ class RadarBranchTests(unittest.TestCase):
         db = radar.conn()
         rows = db.execute("SELECT retailer,status FROM retailer_scan_status").fetchall()
         db.close()
-        self.assertEqual(len(rows), 14)
+        self.assertEqual(len(rows), 10)
         self.assertTrue(all(row["status"] == "successful" for row in rows))
 
 
