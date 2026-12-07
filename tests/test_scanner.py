@@ -57,7 +57,7 @@ class RadarBranchTests(unittest.TestCase):
                    last_checked,seller_verified,seller_name,popularity_score,popularity_reason,
                    discovery_sources,stock_checked_at)
                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                (retailer,title,"$49.99",url,"in_stock","test",stamp,stamp,stamp,verified,seller,0,"test","unit test",stamp)
+                (retailer,title,url,"$49.99","in_stock","test",stamp,stamp,stamp,verified,seller,0,"test","unit test",stamp)
             )
         db.commit()
         db.close()
